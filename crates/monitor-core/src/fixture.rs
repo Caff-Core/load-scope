@@ -11,6 +11,12 @@ pub struct FixtureSpec {
     pub processes: usize,
 }
 
+impl Default for FixtureSpec {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 impl FixtureSpec {
     pub const DEFAULT: Self = Self {
         seed: 1,
@@ -23,6 +29,30 @@ impl FixtureSpec {
         logical_cpus: 256,
         processes: 10_000,
     };
+}
+
+impl std::str::FromStr for FixtureSpec {
+    type Err = String;
+
+    /// `default`, `stress`, or `<logical cpus>x<processes>` such as `16x1000`.
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "default" => Ok(Self::DEFAULT),
+            "stress" => Ok(Self::STRESS),
+            _ => {
+                let parsed = s.split_once('x').and_then(|(c, p)| {
+                    Some(Self {
+                        logical_cpus: c.parse().ok().filter(|&c| c > 0)?,
+                        processes: p.parse().ok()?,
+                        ..Self::DEFAULT
+                    })
+                });
+                parsed.ok_or_else(|| {
+                    format!("invalid fixture {s:?}: use default, stress or <cpus>x<processes>")
+                })
+            }
+        }
+    }
 }
 
 /// SplitMix64 finalizer: a stateless, well-mixed hash for deterministic noise.
@@ -153,6 +183,38 @@ impl Fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_fixture_names() {
+        assert_eq!("stress".parse(), Ok(FixtureSpec::STRESS));
+        let spec: FixtureSpec = "8x1000".parse().unwrap();
+        assert_eq!((spec.logical_cpus, spec.processes), (8, 1000));
+        assert!("0x10".parse::<FixtureSpec>().is_err());
+        assert!("lots".parse::<FixtureSpec>().is_err());
+    }
+
+    /// AC-004: generating the heavy scenario must fit well inside the 500 ms sample period.
+    #[test]
+    fn stress_snapshot_cost() {
+        let f = Fixture::new(FixtureSpec::STRESS);
+        let mut worst = Duration::ZERO;
+        for seq in 0..10 {
+            let t = std::time::Instant::now();
+            let snap = f.snapshot(seq, Duration::ZERO);
+            worst = worst.max(t.elapsed());
+            assert_eq!(
+                (snap.cpu.per_cpu_percent.len(), snap.processes.len()),
+                (256, 10_000)
+            );
+        }
+        println!("stress snapshot worst of 10: {worst:?}");
+        if !cfg!(debug_assertions) {
+            assert!(
+                worst < Duration::from_millis(100),
+                "stress snapshot took {worst:?}"
+            );
+        }
+    }
 
     #[test]
     fn deterministic_for_same_inputs() {
