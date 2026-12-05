@@ -42,6 +42,7 @@ pub struct Changed {
 /// UI-side host model. Plain data so the independent sample, graph and label clocks are
 /// observable in tests without a window.
 pub struct HostModel {
+    pub cadence: Cadence,
     graph_clock: Ticker,
     label_clock: Ticker,
     /// Aggregate CPU history, bounded to [`HISTORY_SAMPLES`].
@@ -57,6 +58,7 @@ pub struct HostModel {
 impl HostModel {
     pub fn new(cadence: Cadence) -> Self {
         Self {
+            cadence,
             graph_clock: Ticker::new(cadence.graph),
             label_clock: Ticker::new(cadence.label),
             cpu_history: VecDeque::with_capacity(HISTORY_SAMPLES),
