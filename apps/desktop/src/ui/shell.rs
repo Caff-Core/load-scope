@@ -4,6 +4,8 @@ use crate::state::{host::Host, navigation::Route};
 use crate::ui::chart;
 use crate::ui::header::{Header, window_action_handlers};
 use crate::ui::processes::ProcessesView;
+use crate::ui::settings::SettingsView;
+use crate::ui::theme;
 use std::time::Duration;
 
 const CHART_SPAN_SECS: u64 = 60;
@@ -41,7 +43,9 @@ pub struct Shell {
     pub route: Route,
     pub host: Entity<Host>,
     pub processes: Entity<ProcessesView>,
+    settings: Entity<SettingsView>,
     _observe_host: Subscription,
+    _observe_appearance: Subscription,
 }
 
 /// Formats a percentage reading, naming the reason when it is missing.
@@ -68,6 +72,10 @@ impl Shell {
             _observe_host: cx.observe(&host, |_, _, cx| cx.notify()),
             host,
             processes,
+            settings: cx.new(|_| SettingsView),
+            _observe_appearance: cx.observe_window_appearance(window, |_, window, cx| {
+                theme::apply(theme::is_dark(window.appearance()), cx)
+            }),
         }
     }
 
@@ -172,6 +180,7 @@ impl Shell {
                     .into_any_element()
             }
             (Route::Processes, _) => self.processes.clone().into_any_element(),
+            (Route::Settings, _) => self.settings.clone().into_any_element(),
             (Route::Overview, None) => div().child("Waiting for first sample…").into_any_element(),
             (route, _) => div().child(route.label()).into_any_element(),
         }
@@ -248,6 +257,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             bind_keys(cx);
+            cx.set_global(crate::ui::theme::Appearance::in_memory());
         });
         let mut shell = None;
         let window = cx.update(|cx| {
