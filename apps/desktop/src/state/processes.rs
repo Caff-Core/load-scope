@@ -1,0 +1,223 @@
+//! Process list filtering and sorting. Pure functions so they run on a background thread.
+
+use monitor_core::{ProcessRow, Reading};
+use std::cmp::Ordering;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcColumn {
+    Pid,
+    Name,
+    User,
+    Cpu,
+    Memory,
+}
+
+impl ProcColumn {
+    pub const ALL: [ProcColumn; 5] = [
+        ProcColumn::Pid,
+        ProcColumn::Name,
+        ProcColumn::User,
+        ProcColumn::Cpu,
+        ProcColumn::Memory,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ProcColumn::Pid => "PID",
+            ProcColumn::Name => "Name",
+            ProcColumn::User => "User",
+            ProcColumn::Cpu => "CPU %",
+            ProcColumn::Memory => "Memory",
+        }
+    }
+
+    pub fn numeric(self) -> bool {
+        matches!(self, ProcColumn::Pid | ProcColumn::Cpu | ProcColumn::Memory)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcessQuery {
+    /// Case-insensitive match on name or user, or a PID prefix.
+    pub filter: String,
+    pub sort: ProcColumn,
+    pub descending: bool,
+}
+
+impl Default for ProcessQuery {
+    fn default() -> Self {
+        Self {
+            filter: String::new(),
+            sort: ProcColumn::Cpu,
+            descending: true,
+        }
+    }
+}
+
+fn matches(row: &ProcessRow, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    row.name.to_lowercase().contains(needle)
+        || matches!(&row.user, Reading::Value(u) if u.to_lowercase().contains(needle))
+        || row.id.pid.to_string().starts_with(needle)
+}
+
+/// Orders present values; missing readings compare as `None` so callers can keep them last.
+fn key_cmp(a: &ProcessRow, b: &ProcessRow, col: ProcColumn) -> Option<Ordering> {
+    fn opt<T: PartialOrd>(a: Option<T>, b: Option<T>) -> Option<Ordering> {
+        a?.partial_cmp(&b?)
+    }
+    match col {
+        ProcColumn::Pid => Some(a.id.pid.cmp(&b.id.pid)),
+        ProcColumn::Name => Some(a.name.cmp(&b.name)),
+        ProcColumn::User => match (&a.user, &b.user) {
+            (Reading::Value(x), Reading::Value(y)) => Some(x.cmp(y)),
+            _ => None,
+        },
+        ProcColumn::Cpu => opt(a.cpu_percent.value(), b.cpu_percent.value()),
+        ProcColumn::Memory => opt(a.memory_bytes.value(), b.memory_bytes.value()),
+    }
+}
+
+fn has_key(row: &ProcessRow, col: ProcColumn) -> bool {
+    match col {
+        ProcColumn::Pid | ProcColumn::Name => true,
+        ProcColumn::User => matches!(row.user, Reading::Value(_)),
+        ProcColumn::Cpu => row.cpu_percent.value().is_some(),
+        ProcColumn::Memory => row.memory_bytes.value().is_some(),
+    }
+}
+
+/// Indices into `rows` that match the query, in display order. Rows missing the sort key
+/// go last in either direction; ties break by PID.
+pub fn arrange(rows: &[ProcessRow], q: &ProcessQuery) -> Vec<u32> {
+    let needle = q.filter.trim().to_lowercase();
+    let mut out: Vec<u32> = (0..rows.len() as u32)
+        .filter(|&i| matches(&rows[i as usize], &needle))
+        .collect();
+    out.sort_by(|&i, &j| {
+        let (a, b) = (&rows[i as usize], &rows[j as usize]);
+        has_key(b, q.sort)
+            .cmp(&has_key(a, q.sort))
+            .then_with(|| {
+                let o = key_cmp(a, b, q.sort).unwrap_or(Ordering::Equal);
+                if q.descending { o.reverse() } else { o }
+            })
+            .then_with(|| a.id.pid.cmp(&b.id.pid))
+    });
+    out
+}
+
+/// Display text for a cell; missing values name their reason.
+pub fn cell_text(row: &ProcessRow, col: ProcColumn) -> String {
+    fn missing<T>(r: &Reading<T>) -> &'static str {
+        match r {
+            Reading::Value(_) => "",
+            Reading::Unavailable => "n/a",
+            Reading::Denied => "denied",
+            Reading::Stale => "stale",
+            Reading::Error(_) => "error",
+        }
+    }
+    match col {
+        ProcColumn::Pid => row.id.pid.to_string(),
+        ProcColumn::Name => row.name.to_string(),
+        ProcColumn::User => match &row.user {
+            Reading::Value(u) => u.to_string(),
+            r => missing(r).into(),
+        },
+        ProcColumn::Cpu => match &row.cpu_percent {
+            Reading::Value(v) => format!("{v:.1}"),
+            r => missing(r).into(),
+        },
+        ProcColumn::Memory => match &row.memory_bytes {
+            Reading::Value(v) => format!("{:.1} MiB", *v as f64 / (1024.0 * 1024.0)),
+            r => missing(r).into(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monitor_core::ProcessId;
+    use std::sync::Arc;
+
+    fn row(pid: u32, name: &str, user: Reading<Arc<str>>, cpu: Reading<f32>) -> ProcessRow {
+        ProcessRow {
+            id: ProcessId {
+                pid,
+                start_ticks: 1,
+            },
+            name: name.into(),
+            user,
+            cpu_percent: cpu,
+            memory_bytes: Reading::Value(pid as u64 * 1024),
+        }
+    }
+
+    fn rows() -> Vec<ProcessRow> {
+        vec![
+            row(
+                10,
+                "cargo",
+                Reading::Value("dev".into()),
+                Reading::Value(50.0),
+            ),
+            row(
+                20,
+                "postgres",
+                Reading::Value("postgres".into()),
+                Reading::Value(5.0),
+            ),
+            row(30, "secret", Reading::Denied, Reading::Denied),
+            row(
+                40,
+                "Cargo-test",
+                Reading::Value("dev".into()),
+                Reading::Value(50.0),
+            ),
+        ]
+    }
+
+    fn pids(rows: &[ProcessRow], order: &[u32]) -> Vec<u32> {
+        order.iter().map(|&i| rows[i as usize].id.pid).collect()
+    }
+
+    #[test]
+    fn default_sorts_cpu_descending_missing_last_ties_by_pid() {
+        let r = rows();
+        assert_eq!(
+            pids(&r, &arrange(&r, &ProcessQuery::default())),
+            [10, 40, 20, 30]
+        );
+        let asc = ProcessQuery {
+            descending: false,
+            ..Default::default()
+        };
+        assert_eq!(pids(&r, &arrange(&r, &asc)), [20, 10, 40, 30]);
+    }
+
+    #[test]
+    fn filter_matches_name_user_or_pid_prefix_case_insensitively() {
+        let r = rows();
+        let q = |f: &str| ProcessQuery {
+            filter: f.into(),
+            sort: ProcColumn::Pid,
+            descending: false,
+        };
+        assert_eq!(pids(&r, &arrange(&r, &q("CARGO"))), [10, 40]);
+        assert_eq!(pids(&r, &arrange(&r, &q("postgres"))), [20]);
+        assert_eq!(pids(&r, &arrange(&r, &q("3"))), [30]);
+        assert_eq!(pids(&r, &arrange(&r, &q("  "))), [10, 20, 30, 40]);
+    }
+
+    #[test]
+    fn missing_values_are_named_not_zero() {
+        let r = rows();
+        assert_eq!(cell_text(&r[2], ProcColumn::Cpu), "denied");
+        assert_eq!(cell_text(&r[2], ProcColumn::User), "denied");
+        assert_eq!(cell_text(&r[0], ProcColumn::Cpu), "50.0");
+    }
+}

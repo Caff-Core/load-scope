@@ -3,6 +3,7 @@
 use crate::state::{host::Host, navigation::Route};
 use crate::ui::chart;
 use crate::ui::header::{Header, window_action_handlers};
+use crate::ui::processes::ProcessesView;
 use std::time::Duration;
 
 const CHART_SPAN_SECS: u64 = 60;
@@ -39,6 +40,7 @@ pub struct Shell {
     focus: FocusHandle,
     pub route: Route,
     pub host: Entity<Host>,
+    pub processes: Entity<ProcessesView>,
     _observe_host: Subscription,
 }
 
@@ -58,18 +60,22 @@ impl Shell {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let host = cx.new(|cx| Host::fixture(FixtureSpec::DEFAULT, Cadence::default(), cx));
+        let processes = cx.new(|cx| ProcessesView::new(host.clone(), window, cx));
         Self {
             header: cx.new(|_| Header::new("load-scope")),
             focus,
             route: Route::default(),
             _observe_host: cx.observe(&host, |_, _, cx| cx.notify()),
             host,
+            processes,
         }
     }
 
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         if self.route != route {
             self.route = route;
+            self.processes
+                .update(cx, |p, cx| p.set_visible(route == Route::Processes, cx));
             cx.notify();
         }
     }
@@ -165,6 +171,7 @@ impl Shell {
                     )
                     .into_any_element()
             }
+            (Route::Processes, _) => self.processes.clone().into_any_element(),
             (Route::Overview, None) => div().child("Waiting for first sample…").into_any_element(),
             (route, _) => div().child(route.label()).into_any_element(),
         }
