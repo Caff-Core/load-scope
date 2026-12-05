@@ -1,7 +1,9 @@
 //! Deterministic synthetic host for replay, UI development and stress tests.
 //! The same spec, sequence number and time always produce the same snapshot.
 
-use crate::snapshot::{CpuSample, HostSnapshot, ProcessId, ProcessRow, Reading};
+use crate::snapshot::{
+    CpuSample, HostSnapshot, IoSample, MemorySample, ProcessId, ProcessRow, Reading,
+};
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,12 +170,30 @@ impl Fixture {
             })
             .collect();
 
+        let gib = 1u64 << 30;
+        let wave = |k: u64| 0.5 + 0.5 * (t * 0.07 + k as f32).sin();
         HostSnapshot {
             seq,
             at,
             cpu: CpuSample {
                 total_percent: Reading::Value(total),
                 per_cpu_percent: per_cpu,
+            },
+            memory: MemorySample {
+                total: Reading::Value(32 * gib),
+                used: Reading::Value((8.0 + 6.0 * wave(1)) as u64 * gib),
+                cached: Reading::Value(6 * gib),
+                swap_total: Reading::Value(8 * gib),
+                swap_used: Reading::Value(gib / 4),
+                pressure: Reading::Value(3.0 * wave(2)),
+            },
+            disk: IoSample {
+                read: Reading::Value(40e6 * wave(3) as f64),
+                write: Reading::Value(15e6 * wave(4) as f64),
+            },
+            network: IoSample {
+                read: Reading::Value(5e6 * wave(5) as f64),
+                write: Reading::Value(1e6 * wave(6) as f64),
             },
             processes,
         }

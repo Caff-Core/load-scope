@@ -1,9 +1,9 @@
 //! Per-host state fed by a sampling worker.
 
-use collectors::Feed;
+use collectors::{Feed, Source};
 use gpui_kit::{Context, Task};
 use monitor_core::{
-    Cadence, HostSnapshot, ProcessRow, Reading, Ticker,
+    Cadence, HostSnapshot, IoSample, MemorySample, ProcessRow, Reading, Ticker,
     fixture::{Fixture, FixtureSpec},
 };
 use std::{collections::VecDeque, sync::Arc, time::Duration};
@@ -19,6 +19,9 @@ pub struct Readout {
     pub cpu_total: Reading<f32>,
     pub busiest: Option<(usize, f32)>,
     pub logical_cpus: usize,
+    pub memory: MemorySample,
+    pub disk: IoSample,
+    pub network: IoSample,
     pub processes: Arc<[ProcessRow]>,
 }
 
@@ -28,6 +31,9 @@ impl Readout {
             cpu_total: snap.cpu.total_percent.clone(),
             busiest: snap.cpu.busiest(),
             logical_cpus: snap.cpu.per_cpu_percent.len(),
+            memory: snap.memory.clone(),
+            disk: snap.disk.clone(),
+            network: snap.network.clone(),
             processes: snap.processes.clone(),
         }
     }
@@ -101,7 +107,26 @@ pub struct Host {
 
 impl Host {
     pub fn fixture(spec: FixtureSpec, cadence: Cadence, cx: &mut Context<Self>) -> Self {
-        let feed = Feed::spawn(Fixture::new(spec), cadence.sample, QUEUE);
+        Self::new(Fixture::new(spec), "Fixture", cadence, cx)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn live(cadence: Cadence, cx: &mut Context<Self>) -> Self {
+        Self::new(
+            collectors::linux::LinuxSource::default(),
+            "Live",
+            cadence,
+            cx,
+        )
+    }
+
+    pub fn new(
+        source: impl Source,
+        name: &'static str,
+        cadence: Cadence,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let feed = Feed::spawn(source, cadence.sample, QUEUE);
         let rx = feed.receiver();
         let drain = cx.spawn(async move |this, cx| {
             while let Ok(first) = rx.recv().await {
@@ -125,7 +150,7 @@ impl Host {
         });
         Self {
             model: HostModel::new(cadence),
-            source: "Fixture",
+            source: name,
             feed,
             _drain: drain,
         }

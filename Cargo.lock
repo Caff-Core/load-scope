@@ -1082,10 +1082,11 @@ dependencies = [
 
 [[package]]
 name = "collectors"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "monitor-core",
+ "rustix",
 ]
 
 [[package]]
@@ -4125,7 +4126,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "load-scope"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "collectors",
  "gpui-kit",
@@ -4368,7 +4369,10 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.1.7"
+version = "0.2.0"
+dependencies = [
+ "proptest",
+]
 
 [[package]]
 name = "moxcms"
@@ -5248,7 +5252,7 @@ dependencies = [
 
 [[package]]
 name = "persistence"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "dirs 6.0.0",
  "serde",

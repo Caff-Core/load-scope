@@ -4,12 +4,12 @@ mod ui;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
-/// `--fixture=<default|stress|CPUSxPROCS>` selects the replay scenario.
-fn fixture_from_args() -> monitor_core::fixture::FixtureSpec {
+/// `--fixture=<default|stress|CPUSxPROCS>` replays a scenario instead of monitoring this machine.
+fn fixture_from_args() -> Option<monitor_core::fixture::FixtureSpec> {
     let arg = std::env::args().find_map(|a| a.strip_prefix("--fixture=").map(str::to_owned));
     match arg.map(|a| a.parse()) {
-        None => Default::default(),
-        Some(Ok(spec)) => spec,
+        None => None,
+        Some(Ok(spec)) => Some(spec),
         Some(Err(e)) => {
             eprintln!("load-scope: {e}");
             std::process::exit(2);

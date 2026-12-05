@@ -58,6 +58,47 @@ impl CpuSample {
     }
 }
 
+/// Memory in bytes. `used` excludes reclaimable cache (total − available).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemorySample {
+    pub total: Reading<u64>,
+    pub used: Reading<u64>,
+    pub cached: Reading<u64>,
+    pub swap_total: Reading<u64>,
+    pub swap_used: Reading<u64>,
+    /// Share of the last 10 s in which some task stalled on memory (PSI "some avg10"), 0–100.
+    pub pressure: Reading<f32>,
+}
+
+impl MemorySample {
+    pub fn unavailable() -> Self {
+        Self {
+            total: Reading::Unavailable,
+            used: Reading::Unavailable,
+            cached: Reading::Unavailable,
+            swap_total: Reading::Unavailable,
+            swap_used: Reading::Unavailable,
+            pressure: Reading::Unavailable,
+        }
+    }
+}
+
+/// Throughput in bytes/s for a direction pair: disk read/write or network download/upload.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IoSample {
+    pub read: Reading<f64>,
+    pub write: Reading<f64>,
+}
+
+impl IoSample {
+    pub fn unavailable() -> Self {
+        Self {
+            read: Reading::Unavailable,
+            write: Reading::Unavailable,
+        }
+    }
+}
+
 /// One timestamped, immutable sample of a host. Cheap to clone and share across windows.
 #[derive(Clone, Debug)]
 pub struct HostSnapshot {
@@ -66,5 +107,10 @@ pub struct HostSnapshot {
     /// Monotonic time since the source started.
     pub at: Duration,
     pub cpu: CpuSample,
+    pub memory: MemorySample,
+    /// Physical disks only; partitions and virtual block devices are excluded.
+    pub disk: IoSample,
+    /// Physical interfaces only: `read` is download, `write` is upload.
+    pub network: IoSample,
     pub processes: Arc<[ProcessRow]>,
 }
