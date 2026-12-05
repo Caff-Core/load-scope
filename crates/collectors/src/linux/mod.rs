@@ -1,5 +1,6 @@
 //! Linux host collector reading /proc and /sys directly.
 
+pub mod hardware;
 pub mod parse;
 
 use crate::Source;
