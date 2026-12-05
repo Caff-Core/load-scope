@@ -1,6 +1,6 @@
 //! Window root: header, sidebar navigation, toolbar, route content and status bar.
 
-use crate::state::navigation::Route;
+use crate::state::{host::Host, navigation::Route};
 use crate::ui::header::{Header, window_action_handlers};
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Selectable as _,
@@ -8,6 +8,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::*;
+use monitor_core::{Cadence, Reading, fixture::FixtureSpec};
 
 actions!(shell, [GoOverview, GoProcesses, GoPorts, GoSettings]);
 
@@ -33,16 +34,32 @@ pub struct Shell {
     header: Entity<Header>,
     focus: FocusHandle,
     pub route: Route,
+    pub host: Entity<Host>,
+    _observe_host: Subscription,
+}
+
+/// Formats a percentage reading, naming the reason when it is missing.
+pub fn percent(r: &Reading<f32>) -> String {
+    match r {
+        Reading::Value(v) => format!("{v:.1}%"),
+        Reading::Unavailable => "unavailable".into(),
+        Reading::Denied => "denied".into(),
+        Reading::Stale => "stale".into(),
+        Reading::Error(e) => format!("error: {e}"),
+    }
 }
 
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let host = cx.new(|cx| Host::fixture(FixtureSpec::DEFAULT, Cadence::default(), cx));
         Self {
             header: cx.new(|_| Header::new("load-scope")),
             focus,
             route: Route::default(),
+            _observe_host: cx.observe(&host, |_, _, cx| cx.notify()),
+            host,
         }
     }
 
@@ -90,7 +107,36 @@ impl Shell {
             )
     }
 
+    fn content(&self, cx: &mut Context<Self>) -> AnyElement {
+        let host = self.host.read(cx);
+        match (self.route, &host.model.readout) {
+            (Route::Overview, Some(r)) => v_flex()
+                .gap_1()
+                .font_family("monospace")
+                .child(format!(
+                    "CPU {} of {} logical processors",
+                    percent(&r.cpu_total),
+                    r.logical_cpus
+                ))
+                .child(match r.busiest {
+                    Some((i, v)) => format!("Busiest: CPU {i} at {v:.1}%"),
+                    None => "Busiest: unavailable".into(),
+                })
+                .child(format!("{} processes", r.processes.len()))
+                .into_any_element(),
+            (Route::Overview, None) => div().child("Waiting for first sample…").into_any_element(),
+            (route, _) => div().child(route.label()).into_any_element(),
+        }
+    }
+
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let host = self.host.read(cx);
+        let status = format!(
+            "{} · {} samples · {} dropped",
+            host.source,
+            host.model.samples,
+            host.dropped()
+        );
         h_flex()
             .h(px(26.))
             .px_3()
@@ -100,7 +146,7 @@ impl Shell {
             .text_color(cx.theme().muted_foreground)
             .border_t_1()
             .border_color(cx.theme().border)
-            .child("Fixture data")
+            .child(status)
             .child(concat!("v", env!("CARGO_PKG_VERSION")))
     }
 }
@@ -131,7 +177,7 @@ impl Render for Shell {
                         .h_full()
                         .min_w_0()
                         .child(self.toolbar(cx))
-                        .child(div().id("content").flex_1().p_4().child(self.route.label())),
+                        .child(div().id("content").flex_1().p_4().child(self.content(cx))),
                 ),
             )
             .child(self.status_bar(cx))
@@ -149,6 +195,8 @@ pub(crate) mod tests {
     };
 
     pub(crate) fn open_shell(cx: &mut TestAppContext) -> (VisualTestContext, Entity<Shell>) {
+        // The shell runs a real sampler thread, whose wake-ups the deterministic scheduler must tolerate.
+        cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
             bind_keys(cx);
