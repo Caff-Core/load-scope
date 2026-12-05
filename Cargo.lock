@@ -179,7 +179,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "admin-helper"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "async-channel",
  "monitor-core",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "capture"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "collectors",
  "monitor-core",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "collectors"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "async-channel",
  "monitor-core",
@@ -4196,7 +4196,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "load-scope"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "capture",
  "collectors",
@@ -4205,6 +4205,7 @@ dependencies = [
  "monitor-core",
  "persistence",
  "process-control",
+ "rustix",
  "serde",
  "serde_json",
  "zbus 6.6.0",
@@ -4442,7 +4443,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "proptest",
  "serde",
@@ -5379,7 +5380,7 @@ dependencies = [
 
 [[package]]
 name = "persistence"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -5723,7 +5724,7 @@ dependencies = [
 
 [[package]]
 name = "process-control"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "collectors",
  "monitor-core",

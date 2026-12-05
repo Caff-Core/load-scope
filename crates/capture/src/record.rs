@@ -152,7 +152,8 @@ fn own_cgroup(pid: &str) -> Option<String> {
         .find_map(|l| l.strip_prefix("0::").map(str::to_string))
 }
 
-fn scope_available() -> bool {
+/// Whether `systemd-run --user --scope` works in this session (a cgroup per recording).
+pub fn scope_available() -> bool {
     Command::new("systemd-run")
         .args(["--user", "--scope", "--quiet", "--collect", "--", "true"])
         .stdin(Stdio::null())
