@@ -1,6 +1,8 @@
 //! Runs route (AC-007): recorded runs from `load-scope record`, newest first.
 
+use crate::state::export::{self, Prepared, prepare};
 use crate::ui::chart::HoverHandler;
+use capture::export::Redaction;
 use capture::{Capture, Coverage, Exit};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::Button,
@@ -99,6 +101,12 @@ pub fn describe(c: &Capture, now_ms: u64) -> (String, Option<String>) {
     (parts.join(" · "), problem)
 }
 
+pub enum Export {
+    Preview(Box<Prepared>, Redaction),
+    Writing,
+    Written(Result<PathBuf, String>),
+}
+
 pub struct RunsView {
     dir: Option<PathBuf>,
     pub runs: Option<Result<Vec<Run>, String>>,
@@ -106,6 +114,7 @@ pub struct RunsView {
     /// Indices into `runs`, at most two, in selection order.
     pub selected: Vec<usize>,
     pub comparing: bool,
+    pub export: Option<Export>,
     cursor: Option<Duration>,
 }
 
@@ -118,7 +127,59 @@ impl RunsView {
             selected: Vec::new(),
             comparing: false,
             cursor: None,
+            export: None,
         }
+    }
+
+    /// Builds the redacted export of the current comparison for preview; nothing is written.
+    pub fn preview_export(&mut self, opts: Redaction, cx: &mut Context<Self>) {
+        if let Some((a, b)) = self.pair() {
+            let all: Vec<&Capture> = self.all();
+            self.export = Some(Export::Preview(Box::new(prepare(a, b, &all, opts)), opts));
+            cx.notify();
+        }
+    }
+
+    fn all(&self) -> Vec<&Capture> {
+        self.runs
+            .iter()
+            .flatten()
+            .flatten()
+            .filter_map(|r| r.capture.as_ref().ok())
+            .collect()
+    }
+
+    /// Writes the previewed export next to the runs directory, off the UI thread.
+    pub fn write_export(&mut self, cx: &mut Context<Self>) {
+        let Some(Export::Preview(p, _)) = self.export.take() else {
+            return;
+        };
+        let Some(exports) = self
+            .dir
+            .as_ref()
+            .and_then(|d| d.parent())
+            .map(|d| d.join("exports"))
+        else {
+            self.export = Some(Export::Written(Err("No data directory".into())));
+            cx.notify();
+            return;
+        };
+        self.export = Some(Export::Writing);
+        cx.notify();
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let result = cx
+                .background_spawn(async move {
+                    export::write(&exports, &p, now).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.export = Some(Export::Written(result));
+                cx.notify();
+            });
+        }));
     }
 
     /// Selects up to two readable runs; a third replaces the earliest selection.
@@ -170,9 +231,100 @@ impl RunsView {
                 // Indices refer to the old list.
                 this.selected.clear();
                 this.comparing = false;
+                this.export = None;
                 cx.notify();
             });
         }));
+    }
+}
+
+impl RunsView {
+    fn export_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let theme = cx.theme();
+        let panel = v_flex()
+            .gap_2()
+            .p_2()
+            .border_1()
+            .border_color(theme.border)
+            .rounded_md();
+        let dismiss = Button::new("dismiss-export")
+            .ghost()
+            .label("Close")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.export = None;
+                cx.notify();
+            }));
+        Some(match self.export.as_ref()? {
+            Export::Writing => panel.child("Writing export…"),
+            Export::Written(Ok(dir)) => panel
+                .child(format!("Exported to {}", dir.display()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Import elsewhere with: load-scope import <folder>"),
+                )
+                .child(dismiss),
+            Export::Written(Err(e)) => panel
+                .child(
+                    div()
+                        .text_color(theme.danger)
+                        .child(format!("Export failed: {e}")),
+                )
+                .child(dismiss),
+            Export::Preview(p, opts) => {
+                let keep = opts.keep_args;
+                panel
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                        "Export preview: {} runs and summary.md",
+                        p.runs.len()
+                    )))
+                    .child(div().text_xs().child(export::REDACTION_NOTE))
+                    .children(p.problems.iter().map(|e| {
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(format!("Not redacted: {e}. Writing is disabled."))
+                    }))
+                    .child(
+                        div()
+                            .id("export-preview")
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .p_2()
+                            .bg(theme.muted)
+                            .font_family("monospace")
+                            .text_xs()
+                            .child(p.summary.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("write-export")
+                                    .primary()
+                                    .label("Write export")
+                                    .disabled(!p.problems.is_empty())
+                                    .on_click(cx.listener(|this, _, _, cx| this.write_export(cx))),
+                            )
+                            .child(
+                                Button::new("export-args")
+                                    .outline()
+                                    .label(if keep {
+                                        "Command arguments: included"
+                                    } else {
+                                        "Command arguments: removed"
+                                    })
+                                    .selected(keep)
+                                    .tooltip("Arguments can hold tokens; absolute paths are removed either way")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.preview_export(Redaction { keep_args: !keep }, cx)
+                                    })),
+                            )
+                            .child(dismiss),
+                    )
+            }
+        })
     }
 }
 
@@ -194,25 +346,34 @@ impl Render for RunsView {
                     }
                 });
             });
-            let all: Vec<&Capture> = self
-                .runs
-                .iter()
-                .flatten()
-                .flatten()
-                .filter_map(|r| r.capture.as_ref().ok())
-                .collect();
+            let all = self.all();
+            let export_panel = self.export_panel(cx);
             let panel = crate::ui::compare::compare(a, b, &all, self.cursor, on_hover, cx);
             return v_flex()
                 .size_full()
                 .gap_3()
                 .child(
-                    h_flex().child(
-                        Button::new("back-to-runs")
-                            .outline()
-                            .label("Back to runs")
-                            .on_click(cx.listener(|this, _, _, cx| this.set_comparing(false, cx))),
-                    ),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("back-to-runs")
+                                .outline()
+                                .label("Back to runs")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.set_comparing(false, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("export-comparison")
+                                .outline()
+                                .label("Export…")
+                                .tooltip("Preview a redacted export of both runs and a summary")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.preview_export(Redaction::default(), cx)
+                                })),
+                        ),
                 )
+                .children(export_panel)
                 .child(
                     div()
                         .id("compare")
@@ -364,7 +525,9 @@ pub(crate) mod tests {
     /// Pick two runs, compare them (older is A), draw the panel, and go back.
     #[gpui::test]
     fn select_two_runs_and_compare(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("load-scope-cmp-{}", std::process::id()));
+        let dir = std::env::temp_dir()
+            .join(format!("load-scope-cmp-{}", std::process::id()))
+            .join("runs");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         write(&dir, 1_000, "cargo test", Some(end(10_000, Exit::Code(0))));
@@ -404,6 +567,38 @@ pub(crate) mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
+
+        // Export: preview first (drawn), then write next to the runs directory.
+        view.update(&mut cx, |v, cx| {
+            v.preview_export(capture::export::Redaction::default(), cx)
+        });
+        view.read_with(&cx, |v, _| {
+            let Some(super::Export::Preview(p, _)) = &v.export else {
+                panic!("no preview")
+            };
+            assert!(p.problems.is_empty(), "{:?}", p.problems);
+            assert!(p.summary.contains("## Redaction"));
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        view.update(&mut cx, |v, cx| v.write_export(cx));
+        let mut written = None;
+        for _ in 0..5000 {
+            cx.run_until_parked();
+            written = view.read_with(&cx, |v, _| match &v.export {
+                Some(super::Export::Written(r)) => Some(r.clone()),
+                _ => None,
+            });
+            if written.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let out = written.expect("export finished").expect("export written");
+        assert!(out.starts_with(dir.parent().unwrap().join("exports")));
+        assert!(out.join("summary.md").exists());
+
         view.update(&mut cx, |v, cx| v.set_comparing(false, cx));
         view.update(&mut cx, |v, cx| v.refresh(cx));
         view.update(&mut cx, |v, _| v.runs = None);

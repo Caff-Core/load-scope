@@ -91,11 +91,34 @@ fn mark(args: &[String]) -> ! {
     }
 }
 
+/// `load-scope import <export folder>`: adds exported runs to this profile's Runs.
+fn import(args: &[String]) -> ! {
+    let [from] = args else {
+        eprintln!("usage: load-scope import <export folder>");
+        std::process::exit(2);
+    };
+    let Some(runs) = persistence::data_dir().map(|d| d.join("runs")) else {
+        eprintln!("load-scope: no data directory (set XDG_DATA_HOME or HOME)");
+        std::process::exit(2);
+    };
+    match capture::export::import(std::path::Path::new(from), &runs) {
+        Ok(n) => {
+            eprintln!("load-scope: imported {n} run(s) into {}", runs.display());
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("load-scope: cannot import {from:?}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("record") => record(&args[1..]),
         Some("mark") => mark(&args[1..]),
+        Some("import") => import(&args[1..]),
         _ => {}
     }
     let fixture = fixture_from_args();

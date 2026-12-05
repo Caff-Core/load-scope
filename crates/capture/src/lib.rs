@@ -262,6 +262,7 @@ pub fn phase_at(markers: &[Marker], t_ms: u64) -> Option<&Marker> {
     markers.iter().rev().find(|m| m.t_ms <= t_ms)
 }
 
+pub mod export;
 #[cfg(target_os = "linux")]
 pub mod record;
 #[cfg(test)]
