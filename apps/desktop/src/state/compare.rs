@@ -258,6 +258,7 @@ mod tests {
         Capture {
             header: crate::ui::runs::tests::header(started, "cargo test"),
             samples,
+            markers: vec![],
             end,
         }
     }
@@ -341,6 +342,17 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("observed rustc (7) 75.0%"), "{text}");
+        let mut phased = c.clone();
+        phased.markers = vec![capture::Marker {
+            t_ms: 200,
+            name: "link".into(),
+        }];
+        let text = crate::ui::compare::at_text(
+            &phased,
+            Duration::from_millis(500),
+            Duration::from_secs(1),
+        );
+        assert!(text.starts_with("[link] CPU"), "{text}");
         let empty = run(0, None, vec![sample(0, Reading::Unavailable)]);
         let text = crate::ui::compare::at_text(&empty, Duration::ZERO, Duration::from_secs(1));
         assert!(

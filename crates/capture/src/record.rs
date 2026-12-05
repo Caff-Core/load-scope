@@ -1,10 +1,12 @@
 //! `load-scope record -- <cmd>` (AC-007): run a command, sample it, write a capture.
 
 use crate::{
-    Contributor, Coverage, End, Exit, Git, Header, Host, SCHEMA, Sample, Workload, Writer,
+    Contributor, Coverage, End, Exit, Git, Header, Host, MARKS_ENV, Marker, SCHEMA, Sample,
+    Workload, Writer,
 };
 use collectors::{Source, linux::LinuxSource, linux::parse};
 use monitor_core::{HostSnapshot, Reading};
+use std::io::Write as _;
 use std::{
     collections::HashMap,
     fs, io,
@@ -39,6 +41,70 @@ impl Exit {
             Exit::Signal(s) => 128 + s,
         }
     }
+}
+
+/// Phase markers `load-scope mark` appends while the command runs: `<unix ms>\t<name>` lines.
+struct Marks {
+    path: PathBuf,
+    read: usize,
+    started_unix_ms: u64,
+}
+
+impl Marks {
+    fn create(dir: &Path, started_unix_ms: u64) -> io::Result<Self> {
+        let path = dir.join(format!(".marks-{}-{started_unix_ms}", std::process::id()));
+        fs::File::create_new(&path)?;
+        Ok(Self {
+            path,
+            read: 0,
+            started_unix_ms,
+        })
+    }
+
+    /// Complete lines appended since the last call.
+    fn drain(&mut self) -> Vec<Marker> {
+        let Ok(bytes) = fs::read(&self.path) else {
+            return Vec::new();
+        };
+        let new = &bytes[self.read.min(bytes.len())..];
+        let Some(end) = new.iter().rposition(|&b| b == b'\n') else {
+            return Vec::new();
+        };
+        self.read += end + 1;
+        String::from_utf8_lossy(&new[..end])
+            .lines()
+            .filter_map(|l| {
+                let (ms, name) = l.split_once('\t')?;
+                Some(Marker {
+                    t_ms: ms.parse::<u64>().ok()?.saturating_sub(self.started_unix_ms),
+                    name: name.to_string(),
+                })
+            })
+            .collect()
+    }
+}
+
+impl Drop for Marks {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// `load-scope mark <name>`: records a phase in the enclosing `load-scope record`.
+/// Returns false outside a recording, so scripts can mark unconditionally.
+pub fn mark(name: &str) -> io::Result<bool> {
+    let Some(path) = std::env::var_os(MARKS_ENV) else {
+        return Ok(false);
+    };
+    let name: String = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    // Append only, never create: a stale variable must not leave files behind.
+    let mut f = fs::OpenOptions::new().append(true).open(path)?;
+    f.write_all(format!("{}\t{name}\n", now_unix_ms()).as_bytes())?;
+    Ok(true)
 }
 
 fn now_unix_ms() -> u64 {
@@ -425,6 +491,9 @@ pub fn record(opts: &Options) -> io::Result<Recorded> {
     host.set_process_details(false);
     let ticks_before = reaped_child_ticks();
     let started_unix_ms = now_unix_ms();
+    fs::create_dir_all(&opts.out_dir)?;
+    let mut marks = Marks::create(&opts.out_dir, started_unix_ms)?;
+    cmd.env(MARKS_ENV, &marks.path);
     let started = Instant::now();
     let mut child = cmd.spawn()?;
     let pid = child.id();
@@ -485,6 +554,9 @@ pub fn record(opts: &Options) -> io::Result<Recorded> {
     let (status, finished) = loop {
         let at = snap.at;
         let (workload, top) = meter.sample(at);
+        for m in marks.drain() {
+            writer.marker(&m)?;
+        }
         writer.sample(&snapshot_to_sample(at, &snap, workload, top))?;
         next += opts.sample;
         match exited.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -508,6 +580,9 @@ pub fn record(opts: &Options) -> io::Result<Recorded> {
         exit,
         reaped_child_ticks().saturating_sub(ticks_before),
     );
+    for m in marks.drain() {
+        writer.marker(&m)?;
+    }
     writer.finish(&end)?;
     Ok(Recorded {
         path,

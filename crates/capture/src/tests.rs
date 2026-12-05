@@ -74,11 +74,29 @@ fn round_trip_keeps_missing_values() {
     let path = temp("rt");
     let mut w = Writer::create(&path, &header()).unwrap();
     w.sample(&sample(0)).unwrap();
+    let late = Marker {
+        t_ms: 700,
+        name: "test".into(),
+    };
+    let early = Marker {
+        t_ms: 100,
+        name: "build".into(),
+    };
+    w.marker(&late).unwrap();
+    w.marker(&early).unwrap();
     w.sample(&sample(500)).unwrap();
     w.finish(&end()).unwrap();
     let c = read(&path).unwrap();
     assert_eq!(c.header, header());
     assert_eq!(c.samples, vec![sample(0), sample(500)]);
+    assert_eq!(
+        c.markers,
+        vec![early.clone(), late.clone()],
+        "sorted by time"
+    );
+    assert_eq!(phase_at(&c.markers, 50), None);
+    assert_eq!(phase_at(&c.markers, 700), Some(&late));
+    assert_eq!(phase_at(&c.markers, 699), Some(&early));
     assert_eq!(c.end, Some(end()));
     assert!(
         Writer::create(&path, &header()).is_err(),

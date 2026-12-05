@@ -71,10 +71,32 @@ fn record(args: &[String]) -> ! {
     }
 }
 
+/// `load-scope mark <phase>`: marks a phase inside `load-scope record`; a no-op elsewhere.
+fn mark(args: &[String]) -> ! {
+    let name = args.join(" ");
+    if name.trim().is_empty() {
+        eprintln!("usage: load-scope mark <phase name>");
+        std::process::exit(2);
+    }
+    match capture::record::mark(&name) {
+        Ok(true) => std::process::exit(0),
+        Ok(false) => {
+            eprintln!("load-scope: not inside load-scope record; phase {name:?} not marked");
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("load-scope: cannot mark phase {name:?}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("record") {
-        record(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("record") => record(&args[1..]),
+        Some("mark") => mark(&args[1..]),
+        _ => {}
     }
     let fixture = fixture_from_args();
     let route = route_from_args();
