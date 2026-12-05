@@ -1082,10 +1082,13 @@ dependencies = [
 
 [[package]]
 name = "collectors"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-channel",
  "monitor-core",
+ "netlink-packet-core",
+ "netlink-packet-sock-diag",
+ "netlink-sys",
  "rustix",
 ]
 
@@ -4126,7 +4129,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "load-scope"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "collectors",
  "gpui-kit",
@@ -4369,7 +4372,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "proptest",
 ]
@@ -4457,6 +4460,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "netlink-packet-core"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d6e2daf9a8c2e21302714706860a0e6be02e03d17294ecc66b354ea7d4059dd"
+
+[[package]]
+name = "netlink-packet-sock-diag"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "55169f3ffef150fcfbeda8ab1d9766ce69e02f27f8bc1601555ec3b7a2a84377"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "netlink-packet-core",
+ "smallvec",
+ "zerocopy",
+]
+
+[[package]]
+name = "netlink-sys"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd6c30ed10fa69cc491d491b85cc971f6bdeb8e7367b7cde2ee6cc878d583fae"
+dependencies = [
+ "bytes",
+ "libc",
+ "log",
 ]
 
 [[package]]
@@ -5252,7 +5285,7 @@ dependencies = [
 
 [[package]]
 name = "persistence"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "dirs 6.0.0",
  "serde",

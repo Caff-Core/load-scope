@@ -220,6 +220,22 @@ impl ProcessesView {
         })
     }
 
+    /// Selects a process by identity (from Port Finder), clearing any filter that hides it.
+    pub fn select(&mut self, id: ProcessId, cx: &mut Context<Self>) {
+        self.selected = Some(id);
+        self.query.filter.clear();
+        self.load_details(cx);
+        self.refresh(cx);
+    }
+
+    pub fn set_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |input, cx| {
+            input.set_value(text.to_string(), window, cx)
+        });
+        self.query.filter = text.to_string();
+        self.refresh(cx);
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.visible = visible;
         if visible {

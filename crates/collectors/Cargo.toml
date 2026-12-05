@@ -11,3 +11,8 @@ repository.workspace = true
 monitor-core = { path = "../monitor-core" }
 async-channel = "2.5"
 rustix = { version = "1.1", features = ["param"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+netlink-packet-sock-diag = "0.5"
+netlink-packet-core = "0.9"
+netlink-sys = "0.8"
