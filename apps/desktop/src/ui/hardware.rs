@@ -1,13 +1,16 @@
-//! Hardware route (AC-008): GPU, Drives and Sensors tabs. Read every few seconds off the UI thread,
+//! Hardware route (AC-008): GPU, Drives, Sensors, Startup Apps and Services tabs. Read every few seconds off the UI thread,
 //! only while the route is shown; missing, denied and not-yet-measured values say so.
 
 use crate::ui::overview::{fmt_reading, rate};
 use collectors::gpu::{GpuReader, Gpus};
 use collectors::linux::hardware::{Hardware, HardwareReader, Health, SensorKind};
+use collectors::linux::system::{
+    Scope, ServiceList, StartupApp, StartupState, autostart_dirs, services, startup_apps,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, button::Button, h_flex, v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{prelude::FluentBuilder as _, *};
 use monitor_core::Reading;
 use std::{
     sync::{Arc, Mutex, OnceLock},
@@ -22,6 +25,14 @@ pub enum Tab {
     Gpu,
     Drives,
     Sensors,
+    Startup,
+    Services,
+}
+
+/// Startup entries and services, read when their tab is opened or refreshed.
+pub struct System {
+    pub startup: Vec<StartupApp>,
+    pub services: Vec<(Scope, ServiceList)>,
 }
 
 pub struct HardwareView {
@@ -31,6 +42,8 @@ pub struct HardwareView {
     gpu: Option<Arc<OnceLock<GpuReader>>>,
     pub data: Option<Hardware>,
     pub gpus: Option<Gpus>,
+    pub system: Option<System>,
+    system_task: Option<Task<()>>,
     pub tab: Tab,
     started: Instant,
     poll: Option<Task<()>>,
@@ -43,10 +56,136 @@ impl HardwareView {
             gpu: gpu.then(Arc::default),
             data: None,
             gpus: None,
+            system: None,
+            system_task: None,
             tab: Tab::Drives,
             started: Instant::now(),
             poll: None,
         }
+    }
+
+    pub fn select(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if matches!(tab, Tab::Startup | Tab::Services) && self.system.is_none() {
+            self.load_system(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads autostart entries and both systemd buses off the UI thread. Live data only.
+    pub fn load_system(&mut self, cx: &mut Context<Self>) {
+        if self.reader.is_none() {
+            return;
+        }
+        self.system_task = Some(cx.spawn(async move |this, cx| {
+            let system = cx
+                .background_spawn(async {
+                    let (user, dirs) = autostart_dirs();
+                    let current = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+                    let desktops: Vec<&str> = current.split(':').collect();
+                    System {
+                        startup: startup_apps(user.as_deref(), &dirs, &desktops),
+                        services: [Scope::System, Scope::User]
+                            .into_iter()
+                            .map(|s| (s, services(s)))
+                            .collect(),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.system = Some(system);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn system_body(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let refresh = Button::new("refresh-system")
+            .small()
+            .outline()
+            .label("Refresh")
+            .on_click(cx.listener(|this, _, _, cx| this.load_system(cx)));
+        let Some(system) = &self.system else {
+            return div().child(if self.reader.is_none() {
+                "Startup apps and services are not available for fixture data."
+            } else {
+                "Reading…"
+            });
+        };
+        let table = v_flex().font_family("monospace").text_sm();
+        let list = match self.tab {
+            Tab::Startup if system.startup.is_empty() => div().child("No autostart entries found."),
+            Tab::Startup => table
+                .child(
+                    row(vec![
+                        ("Name".into(), 240.),
+                        ("State".into(), 150.),
+                        ("Source".into(), 170.),
+                        ("Command".into(), 420.),
+                    ])
+                    .text_color(theme.muted_foreground),
+                )
+                .children(system.startup.iter().map(|a| {
+                    let state = match a.state {
+                        StartupState::Enabled => "enabled",
+                        StartupState::Disabled => "disabled",
+                        StartupState::OtherDesktop => "other desktop only",
+                    };
+                    let source = match (a.scope, a.overrides_system) {
+                        (Scope::User, true) => "user (overrides system)",
+                        (Scope::User, false) => "user",
+                        (Scope::System, _) => "system",
+                    };
+                    row(vec![
+                        (a.name.to_string(), 240.),
+                        (state.into(), 150.),
+                        (source.into(), 170.),
+                        (a.command.to_string(), 420.),
+                    ])
+                })),
+            _ => {
+                table.children(system.services.iter().map(|(scope, result)| {
+                    let title = match scope {
+                        Scope::System => "System services",
+                        Scope::User => "User services",
+                    };
+                    let section = v_flex().gap_1().pt_2().child(
+                        div().font_weight(FontWeight::SEMIBOLD).child(match result {
+                            Ok(list) => format!("{title} ({})", list.len()),
+                            Err(why) => format!("{title}: {why}"),
+                        }),
+                    );
+                    match result {
+                        Err(_) => section,
+                        Ok(list) => section
+                            .child(
+                                row(vec![
+                                    ("Unit".into(), 300.),
+                                    ("State".into(), 170.),
+                                    ("Enabled".into(), 120.),
+                                    ("Description".into(), 400.),
+                                ])
+                                .text_color(theme.muted_foreground),
+                            )
+                            .children(list.iter().map(|s| {
+                                let enabled = match &s.enabled {
+                                    Reading::Value(v) => v.to_string(),
+                                    _ => "no unit file".into(),
+                                };
+                                row(vec![
+                                    (s.name.to_string(), 300.),
+                                    (format!("{} ({})", s.active, s.sub), 170.),
+                                    (enabled, 120.),
+                                    (s.description.to_string(), 400.),
+                                ])
+                                .when(&*s.active == "failed", |r| r.text_color(theme.danger))
+                            })),
+                    }
+                }))
+            }
+        };
+        v_flex().gap_2().child(h_flex().child(refresh)).child(list)
     }
 
     /// Reads while shown; hiding the route drops the polling task.
@@ -114,27 +253,43 @@ fn row(cells: Vec<(String, f32)>) -> Div {
 
 impl Render for HardwareView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let tab = |id: &'static str, t: Tab, label: &'static str| {
             Button::new(id)
                 .small()
                 .outline()
                 .label(label)
                 .selected(self.tab == t)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = t;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.select(t, cx)))
         };
         let tabs = h_flex()
             .gap_1()
             .child(tab("tab-gpu", Tab::Gpu, "GPU"))
             .child(tab("tab-drives", Tab::Drives, "Drives"))
-            .child(tab("tab-sensors", Tab::Sensors, "Sensors"));
-        let body = match (&self.reader, &self.data) {
-            (None, _) => div().child("Hardware readings are not available for fixture data."),
-            (Some(_), None) => div().child("Reading hardware…"),
-            (Some(_), Some(hw)) => match self.tab {
+            .child(tab("tab-sensors", Tab::Sensors, "Sensors"))
+            .child(tab("tab-startup", Tab::Startup, "Startup Apps"))
+            .child(tab("tab-services", Tab::Services, "Services"));
+        let body = match (self.tab, &self.reader, &self.data) {
+            (Tab::Startup | Tab::Services, _, _) => self.system_body(cx),
+            (_, reader, data) => self.hardware_body(reader.is_some(), data.as_ref(), cx),
+        };
+        v_flex()
+            .id("hardware")
+            .size_full()
+            .gap_2()
+            .overflow_y_scroll()
+            .child(tabs)
+            .child(body)
+    }
+}
+
+impl HardwareView {
+    fn hardware_body(&self, live: bool, data: Option<&Hardware>, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        match (live, data) {
+            (false, _) => div().child("Hardware readings are not available for fixture data."),
+            (true, None) => div().child("Reading hardware…"),
+            (true, Some(hw)) => match self.tab {
+                Tab::Startup | Tab::Services => div(),
                 Tab::Gpu => match &self.gpus {
                     None => div().child("GPU readings are not enabled."),
                     Some(Gpus::Absent(why)) => div().child(format!("No NVIDIA GPU listed: {why}.")),
@@ -213,14 +368,7 @@ impl Render for HardwareView {
                         ])
                     })),
             },
-        };
-        v_flex()
-            .id("hardware")
-            .size_full()
-            .gap_2()
-            .overflow_y_scroll()
-            .child(tabs)
-            .child(body)
+        }
     }
 }
 
@@ -283,6 +431,24 @@ mod tests {
             v.tab = Tab::Sensors;
             cx.notify();
         });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Startup apps and services load on first open of their tab (real files and buses;
+        // without a bus the reason is listed).
+        view.update(cx, |v, cx| v.select(Tab::Services, cx));
+        for _ in 0..5000 {
+            cx.run_until_parked();
+            if view.read_with(cx, |v, _| v.system.is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        view.read_with(cx, |v, _| {
+            let s = v.system.as_ref().expect("system read");
+            assert_eq!(s.services.len(), 2, "system and user bus both reported");
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |v, cx| v.select(Tab::Startup, cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         view.update(cx, |v, cx| v.set_visible(false, cx));
         assert!(view.read_with(cx, |v, _| v.poll.is_none()));
