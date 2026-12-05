@@ -42,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo nextest run --locked --workspace --no-tests=warn
+      - run: cargo nextest run --locked --workspace --no-tests=warn --no-fail-fast
       - name: Capability record
         shell: bash
         run: |

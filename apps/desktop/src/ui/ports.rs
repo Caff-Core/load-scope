@@ -325,6 +325,8 @@ impl Render for PortsView {
 }
 
 #[cfg(test)]
+// The listener test is Linux-only; its helpers go unused elsewhere.
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports, dead_code))]
 mod tests {
     use super::PortsView;
     use crate::ui::shell::tests::open_shell;
@@ -342,6 +344,7 @@ mod tests {
         panic!("condition not reached");
     }
 
+    #[cfg(target_os = "linux")]
     #[gpui::test]
     fn search_finds_a_disposable_listener(cx: &mut TestAppContext) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
