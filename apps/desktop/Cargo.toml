@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
+monitor-core = { path = "../../crates/monitor-core" }
+collectors = { path = "../../crates/collectors" }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
