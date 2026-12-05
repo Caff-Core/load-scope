@@ -1,0 +1,305 @@
+//! End Task / Kill (AC-005): confirm the target, act off the UI thread, then re-check the port.
+
+use collectors::ports::{Protocol, scan};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+};
+use gpui_kit::*;
+use monitor_core::ProcessId;
+use process_control::{Action, Outcome, PortAfter, act, port_after};
+use std::time::Duration;
+
+/// How long to wait for the process to exit before reporting that it is still running.
+const EXIT_WAIT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub id: ProcessId,
+    pub name: SharedString,
+    /// Set for actions started from Port Finder: the endpoint to confirm and re-check.
+    pub port: Option<(Protocol, u16, SharedString)>,
+}
+
+impl Target {
+    fn describe(&self) -> String {
+        let mut s = format!("{} (PID {})", self.name, self.id.pid);
+        if let Some((p, _, endpoint)) = &self.port {
+            s += &format!(" listening on {} {endpoint}", p.label());
+        }
+        s
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Idle,
+    Confirm(Target, Action),
+    Running(Target, Action),
+    Done(String),
+}
+
+pub enum ActionEvent {
+    Finished,
+}
+
+pub struct ActionPanel {
+    pub state: State,
+    task: Option<Task<()>>,
+}
+
+impl EventEmitter<ActionEvent> for ActionPanel {}
+
+pub fn outcome_text(
+    target: &Target,
+    action: Action,
+    outcome: &Outcome,
+    port: Option<&PortAfter>,
+) -> String {
+    let who = format!("{} (PID {})", target.name, target.id.pid);
+    let mut s = match outcome {
+        Outcome::Signalled { exited: true } => format!("{}: {who} exited.", action.label()),
+        Outcome::Signalled { exited: false } => {
+            format!(
+                "{}: signal sent, but {who} is still running.",
+                action.label()
+            )
+        }
+        Outcome::Exited => format!("{who} had already exited; nothing was sent."),
+        Outcome::Replaced => {
+            format!(
+                "PID {} now belongs to a different process; nothing was sent.",
+                target.id.pid
+            )
+        }
+        Outcome::Denied => format!("{who} belongs to another user; nothing was sent."),
+        Outcome::Unsupported(e) => format!("{} is not supported here: {e}", action.label()),
+    };
+    if let (Some((_, port, _)), Some(after)) = (&target.port, port) {
+        s += &match after {
+            PortAfter::Clear => format!(" Port {port} is clear."),
+            PortAfter::StillOccupied => format!(" Port {port} is still held by {who}."),
+            PortAfter::OwnershipIncomplete => {
+                format!(" Port {port} is still in use by a process you cannot see.")
+            }
+            PortAfter::NewListener(owners) => {
+                let names: Vec<String> = owners
+                    .iter()
+                    .map(|o| format!("{} (PID {})", o.name, o.id.pid))
+                    .collect();
+                format!(" Port {port} is now held by {}.", names.join(", "))
+            }
+        };
+    }
+    s
+}
+
+impl ActionPanel {
+    pub fn new() -> Self {
+        Self {
+            state: State::Idle,
+            task: None,
+        }
+    }
+
+    pub fn request(&mut self, target: Target, action: Action, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Running(..)) {
+            self.state = State::Confirm(target, action);
+            cx.notify();
+        }
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Running(..)) {
+            self.state = State::Idle;
+            cx.notify();
+        }
+    }
+
+    pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        let State::Confirm(target, action) = self.state.clone() else {
+            return;
+        };
+        self.state = State::Running(target.clone(), action);
+        cx.notify();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let t = target.clone();
+            let text = cx
+                .background_spawn(async move {
+                    let outcome = act(t.id, action, EXIT_WAIT);
+                    let after = t.port.as_ref().and_then(|(protocol, port, _)| {
+                        scan(*protocol).ok().map(|s| port_after(&s, *port, t.id))
+                    });
+                    outcome_text(&t, action, &outcome, after.as_ref())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state = State::Done(text);
+                cx.emit(ActionEvent::Finished);
+                cx.notify();
+            });
+        }));
+    }
+}
+
+impl Render for ActionPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = h_flex().gap_2().p_2().text_sm();
+        match &self.state {
+            State::Idle => div(),
+            State::Confirm(target, action) => {
+                let question = match action {
+                    Action::EndTask => format!(
+                        "End Task {}? It will be asked to exit (SIGTERM).",
+                        target.describe()
+                    ),
+                    Action::Kill => format!(
+                        "Kill {}? It stops immediately without cleanup (SIGKILL).",
+                        target.describe()
+                    ),
+                };
+                let confirm = Button::new("confirm-action")
+                    .small()
+                    .label(format!("Confirm {}", action.label()))
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)));
+                bar.bg(cx.theme().warning)
+                    .text_color(cx.theme().warning_foreground)
+                    .child(div().flex_1().child(question))
+                    .child(if *action == Action::Kill {
+                        confirm.danger()
+                    } else {
+                        confirm.primary()
+                    })
+                    .child(
+                        Button::new("cancel-action")
+                            .small()
+                            .outline()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    )
+            }
+            State::Running(target, action) => {
+                bar.child(format!("{}: {}…", action.label(), target.describe()))
+            }
+            State::Done(text) => bar.child(div().flex_1().child(text.clone())).child(
+                Button::new("dismiss-action")
+                    .small()
+                    .ghost()
+                    .label("Dismiss")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state = State::Idle;
+                        cx.notify();
+                    })),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActionPanel, State, Target, outcome_text};
+    use crate::ui::shell::tests::open_shell;
+    use collectors::ports::Protocol;
+    use gpui::{AppContext as _, TestAppContext};
+    use monitor_core::ProcessId;
+    use process_control::{Action, Outcome, PortAfter};
+    use std::io::{BufRead, BufReader};
+
+    fn target(port: Option<u16>) -> Target {
+        Target {
+            id: ProcessId {
+                pid: 42,
+                start_ticks: 7,
+            },
+            name: "uvicorn".into(),
+            port: port.map(|p| (Protocol::Tcp, p, format!("127.0.0.1:{p}").into())),
+        }
+    }
+
+    #[test]
+    fn outcome_messages_name_every_result() {
+        let t = target(Some(8000));
+        let ok = Outcome::Signalled { exited: true };
+        assert_eq!(
+            outcome_text(&t, Action::EndTask, &ok, Some(&PortAfter::Clear)),
+            "End Task: uvicorn (PID 42) exited. Port 8000 is clear."
+        );
+        assert!(
+            outcome_text(&t, Action::Kill, &Outcome::Replaced, None).contains("different process")
+        );
+        assert!(outcome_text(&t, Action::Kill, &Outcome::Denied, None).contains("another user"));
+        assert!(
+            outcome_text(
+                &t,
+                Action::EndTask,
+                &ok,
+                Some(&PortAfter::OwnershipIncomplete)
+            )
+            .contains("cannot see")
+        );
+    }
+
+    /// Cancel never signals; Confirm ends a disposable listener and reports the port clear.
+    #[gpui::test]
+    fn confirm_ends_listener_and_cancel_does_not(cx: &mut TestAppContext) {
+        let Ok(mut child) = std::process::Command::new("python3")
+            .args(["-c", "import socket,time\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\nprint(s.getsockname()[1],flush=True)\ntime.sleep(60)"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+        else {
+            eprintln!("skipped: python3 not available");
+            return;
+        };
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let port: u16 = line.trim().parse().unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let start_ticks = collectors::linux::parse::pid_stat(&stat)
+            .unwrap()
+            .start_ticks;
+        let t = Target {
+            id: ProcessId {
+                pid: child.id(),
+                start_ticks,
+            },
+            name: "python3".into(),
+            port: Some((Protocol::Tcp, port, format!("127.0.0.1:{port}").into())),
+        };
+
+        let (mut cx, _) = open_shell(cx);
+        let panel = cx.new(|_| ActionPanel::new());
+        panel.update(&mut cx, |p, cx| {
+            p.request(t.clone(), Action::EndTask, cx);
+            p.cancel(cx);
+        });
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "cancel leaves the target running"
+        );
+
+        panel.update(&mut cx, |p, cx| {
+            p.request(t, Action::EndTask, cx);
+            p.confirm(cx);
+        });
+        for _ in 0..5000 {
+            cx.run_until_parked();
+            if panel.read_with(&cx, |p, _| matches!(p.state, State::Done(_))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let _ = child.wait();
+        panel.read_with(&cx, |p, _| {
+            assert_eq!(
+                p.state,
+                State::Done(format!(
+                    "End Task: python3 (PID {}) exited. Port {port} is clear.",
+                    child.id()
+                ))
+            )
+        });
+    }
+}

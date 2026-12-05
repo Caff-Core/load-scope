@@ -4,8 +4,11 @@ use crate::state::{
     host::Host,
     processes::{ProcColumn, ProcessQuery, arrange, cell_text},
 };
+use crate::ui::actions::{ActionPanel, Target};
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Sizable as _,
+    button::Button,
+    h_flex,
     input::{Input, InputEvent, InputState},
     table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState},
     v_flex,
@@ -118,6 +121,7 @@ pub struct ProcessesView {
     seen_readout: u64,
     /// Latest background arrange; replacing it cancels the previous one.
     pending: Option<Task<()>>,
+    pub actions: Entity<ActionPanel>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -166,6 +170,7 @@ impl ProcessesView {
             visible: false,
             seen_readout: 0,
             pending: None,
+            actions: cx.new(|_| ActionPanel::new()),
             _subscriptions: subscriptions,
         }
     }
@@ -189,6 +194,21 @@ impl ProcessesView {
                 }
             });
         }));
+    }
+
+    /// Only live processes can be acted on: fixture PIDs may name unrelated real processes.
+    fn action_target(&self, cx: &App) -> Option<Target> {
+        let id = self.selected?;
+        if self.host.read(cx).source != "Live" {
+            return None;
+        }
+        let delegate = self.table.read(cx).delegate();
+        let row = delegate.rows.iter().find(|r| r.id == id)?;
+        Some(Target {
+            id,
+            name: row.name.to_string().into(),
+            port: None,
+        })
     }
 
     fn details_text(&self, cx: &App) -> Option<String> {
@@ -309,14 +329,31 @@ impl Render for ProcessesView {
                         .accessibility_label("Processes"),
                 ),
             )
+            .child(self.actions.clone())
             .children(self.details_text(cx).map(|t| {
-                div()
-                    .text_sm()
-                    .font_family("monospace")
+                h_flex()
+                    .gap_2()
                     .p_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(t)
+                    .child(div().flex_1().text_sm().font_family("monospace").child(t))
+                    .children(self.action_target(cx).map(|target| {
+                        let act = |id: &'static str, action: process_control::Action| {
+                            let (target, actions) = (target.clone(), self.actions.clone());
+                            Button::new(id)
+                                .small()
+                                .outline()
+                                .label(action.label())
+                                .on_click(move |_, _, cx| {
+                                    actions
+                                        .update(cx, |a, cx| a.request(target.clone(), action, cx))
+                                })
+                        };
+                        h_flex()
+                            .gap_1()
+                            .child(act("end-task", process_control::Action::EndTask))
+                            .child(act("kill", process_control::Action::Kill))
+                    }))
             }))
     }
 }

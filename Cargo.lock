@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "collectors"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "async-channel",
  "monitor-core",
@@ -4129,13 +4129,14 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "load-scope"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "collectors",
  "gpui-kit",
  "gpui-pre",
  "monitor-core",
  "persistence",
+ "process-control",
  "serde",
  "serde_json",
 ]
@@ -4372,7 +4373,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "proptest",
 ]
@@ -5285,7 +5286,7 @@ dependencies = [
 
 [[package]]
 name = "persistence"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -5625,6 +5626,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process-control"
+version = "0.2.4"
+dependencies = [
+ "collectors",
+ "monitor-core",
+ "rustix",
 ]
 
 [[package]]
