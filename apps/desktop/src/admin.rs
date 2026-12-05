@@ -38,6 +38,30 @@ pub fn request(target: ProcessId, action: Action) -> Outcome {
     }
 }
 
+/// Whether the system bus can start the helper (installed) or already runs it. Never prompts.
+pub fn helper_installed() -> Result<bool, String> {
+    zbus::block_on(async {
+        let conn = Connection::system().await?;
+        let mut names = Vec::new();
+        for method in ["ListActivatableNames", "ListNames"] {
+            names.extend(
+                conn.call_method(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    Some("org.freedesktop.DBus"),
+                    method,
+                    &(),
+                )
+                .await?
+                .body()
+                .deserialize::<Vec<String>>()?,
+            );
+        }
+        Ok(names.iter().any(|n| n == admin::BUS_NAME))
+    })
+    .map_err(|e: zbus::Error| e.to_string())
+}
+
 /// What polkit currently says about administrator actions for this desktop process.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shield {

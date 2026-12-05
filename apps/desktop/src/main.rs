@@ -1,4 +1,5 @@
 mod admin;
+mod capabilities;
 mod state;
 mod ui;
 
@@ -119,6 +120,10 @@ fn main() {
         Some("record") => record(&args[1..]),
         Some("mark") => mark(&args[1..]),
         Some("import") => import(&args[1..]),
+        Some("capabilities") => {
+            print!("{}", capabilities::markdown(&capabilities::probe()));
+            std::process::exit(0);
+        }
         _ => {}
     }
     let fixture = fixture_from_args();
