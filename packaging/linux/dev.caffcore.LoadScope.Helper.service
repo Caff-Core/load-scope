@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=dev.caffcore.LoadScope.Helper
+Exec=/usr/libexec/load-scope-helper
+User=root

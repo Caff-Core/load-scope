@@ -18,3 +18,26 @@ Run `cargo run -p load-scope` (Wayland) and `WAYLAND_DISPLAY= cargo run -p load-
 | OS shortcuts (Super+Up/Down, Alt+F4) still work | Not run | Not run |
 
 Known behavior: controls are only drawn under client-side decorations. When the window manager forces server-side decorations (X11 without compositor, some Wayland compositors), its own title bar provides them.
+
+# Shield authorization (TEST-006, native, opt-in)
+
+The authorization boundary is tested automatically with a mock authorizer (`process-control` `admin` tests: refusal, cancellation, authorization error, stale target without prompting, target gone during the prompt). The polkit wire format is checked against the real authority with `LOAD_SCOPE_NATIVE_POLKIT=1 cargo nextest run native_polkit` (non-interactive, never prompts). Everything below needs the helper installed:
+
+```sh
+cargo build --release
+pkexec "$PWD/scripts/install-helper.sh"          # remove later with --remove
+python3 -c "import socket,time;s=socket.socket();s.bind(('127.0.0.1',8765));s.listen();time.sleep(600)" &
+sudo -u nobody python3 -c "import time;time.sleep(600)" &   # a process owned by another user
+```
+
+| Check | Result |
+|---|---|
+| End Task on another user's process reports "belongs to another user" and offers Use administrator rights… | Not run |
+| Use administrator rights… shows the system polkit prompt; Cancel leaves the target running and reports cancellation | Not run |
+| Wrong password / deny leaves the target running and reports refusal | Not run |
+| Authenticate ends the target; status bar shows Admin: authorized with expiry only if polkit lists the temporary authorization | Not run |
+| A second action within the keep period does not prompt; after polkit expiry it prompts again | Not run |
+| Status bar returns to Admin: locked when polkit expires the authorization; no app timer extends it | Not run |
+| Helper exits after about two minutes idle | Not run |
+
+Lock now is not offered: revocation of the temporary authorization has not been verified on a real system.

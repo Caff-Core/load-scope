@@ -30,6 +30,19 @@ impl Action {
         }
     }
 
+    pub fn to_wire(self) -> &'static str {
+        match self {
+            Action::EndTask => "end-task",
+            Action::Kill => "kill",
+        }
+    }
+
+    pub fn from_wire(s: &str) -> Option<Self> {
+        [Action::EndTask, Action::Kill]
+            .into_iter()
+            .find(|a| a.to_wire() == s)
+    }
+
     fn signal(self) -> Signal {
         match self {
             Action::EndTask => Signal::TERM,
@@ -50,7 +63,49 @@ pub enum Outcome {
     Replaced,
     /// The process belongs to another user (or the kernel refused); nothing was signalled.
     Denied,
+    /// Administrator authorization was refused or has expired; nothing was signalled.
+    NotAuthorized,
+    /// The authorization prompt was dismissed; nothing was signalled.
+    Cancelled,
     Unsupported(String),
+}
+
+impl Outcome {
+    /// D-Bus encoding: (kind, exited, detail).
+    pub fn to_wire(&self) -> (String, bool, String) {
+        let (kind, exited, detail) = match self {
+            Outcome::Signalled { exited } => ("signalled", *exited, ""),
+            Outcome::Exited => ("exited", false, ""),
+            Outcome::Replaced => ("replaced", false, ""),
+            Outcome::Denied => ("denied", false, ""),
+            Outcome::NotAuthorized => ("not-authorized", false, ""),
+            Outcome::Cancelled => ("cancelled", false, ""),
+            Outcome::Unsupported(d) => ("unsupported", false, d.as_str()),
+        };
+        (kind.into(), exited, detail.into())
+    }
+
+    pub fn from_wire(kind: &str, exited: bool, detail: &str) -> Self {
+        match kind {
+            "signalled" => Outcome::Signalled { exited },
+            "exited" => Outcome::Exited,
+            "replaced" => Outcome::Replaced,
+            "denied" => Outcome::Denied,
+            "not-authorized" => Outcome::NotAuthorized,
+            "cancelled" => Outcome::Cancelled,
+            "unsupported" => Outcome::Unsupported(detail.into()),
+            other => Outcome::Unsupported(format!("unknown helper reply {other:?}")),
+        }
+    }
+}
+
+/// Whose processes an action may target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// The desktop: only processes of the calling user.
+    OwnProcesses,
+    /// The privileged helper, after polkit authorized the caller.
+    AnyUser,
 }
 
 /// (start ticks, real uid) of a live PID.
@@ -61,8 +116,9 @@ fn identity(pid: u32) -> Option<(u64, u32)> {
     Some((stat.start_ticks, uid))
 }
 
-/// Opens a pidfd for `target` and confirms it is still the same, same-user process.
-fn pin(target: ProcessId) -> Result<OwnedFd, Outcome> {
+/// Opens a pidfd for `target` and confirms it is still the same process (and, for
+/// [`Scope::OwnProcesses`], owned by the caller).
+fn pin(target: ProcessId, scope: Scope) -> Result<OwnedFd, Outcome> {
     let pid = i32::try_from(target.pid)
         .ok()
         .and_then(Pid::from_raw)
@@ -77,7 +133,11 @@ fn pin(target: ProcessId) -> Result<OwnedFd, Outcome> {
     match identity(target.pid) {
         None => Err(Outcome::Exited),
         Some((start, _)) if start != target.start_ticks => Err(Outcome::Replaced),
-        Some((_, uid)) if uid != rustix::process::getuid().as_raw() => Err(Outcome::Denied),
+        Some((_, uid))
+            if scope == Scope::OwnProcesses && uid != rustix::process::getuid().as_raw() =>
+        {
+            Err(Outcome::Denied)
+        }
         Some(_) => Ok(fd),
     }
 }
@@ -85,7 +145,11 @@ fn pin(target: ProcessId) -> Result<OwnedFd, Outcome> {
 /// Performs `action` on a same-user process and waits up to `wait` for it to exit.
 /// Blocking: call off the UI thread.
 pub fn act(target: ProcessId, action: Action, wait: Duration) -> Outcome {
-    let fd = match pin(target) {
+    act_in(target, action, wait, Scope::OwnProcesses)
+}
+
+pub fn act_in(target: ProcessId, action: Action, wait: Duration, scope: Scope) -> Outcome {
+    let fd = match pin(target, scope) {
         Ok(fd) => fd,
         Err(outcome) => return outcome,
     };
@@ -133,6 +197,8 @@ pub fn port_after(scan: &PortScan, port: u16, target: ProcessId) -> PortAfter {
         PortAfter::NewListener(owners)
     }
 }
+
+pub mod admin;
 
 #[cfg(test)]
 mod tests;

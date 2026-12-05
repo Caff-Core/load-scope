@@ -1,0 +1,18 @@
+[package]
+name = "admin-helper"
+description = "Privileged load-scope helper: polkit-checked process actions over the system bus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "load-scope-helper"
+path = "src/main.rs"
+
+[dependencies]
+monitor-core = { path = "../monitor-core" }
+process-control = { path = "../process-control" }
+zbus = "6.6"
+async-channel = "2.5"
