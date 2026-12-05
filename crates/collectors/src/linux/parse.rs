@@ -89,6 +89,10 @@ pub fn net_dev(text: &str, include: impl Fn(&str) -> bool) -> (u64, u64) {
 #[derive(Debug, PartialEq, Eq)]
 pub struct PidStat {
     pub comm: String,
+    /// `R`, `S`, `D`, `T` (stopped), `t` (traced), `Z`, ...
+    pub state: char,
+    /// -20 (first) to 19 (last).
+    pub nice: i8,
     pub ppid: u32,
     pub cpu_ticks: u64,
     /// CPU ticks of children this process has waited for (cutime + cstime).
@@ -107,6 +111,8 @@ pub fn pid_stat(text: &str) -> Option<PidStat> {
     let at = |n: usize| f.get(n - 3)?.parse::<u64>().ok();
     Some(PidStat {
         comm,
+        state: f.first()?.chars().next()?,
+        nice: f.get(19 - 3)?.parse().ok()?,
         ppid: at(4)? as u32,
         cpu_ticks: at(14)? + at(15)?,
         child_cpu_ticks: at(16)? + at(17)?,
@@ -193,10 +199,13 @@ mod tests {
     #[test]
     fn pid_stat_handles_odd_comm() {
         let text = "1234 (my (odd) proc) S 1 1234 1234 0 -1 4194560 100 0 0 0 7 3 4 2 20 0 1 0 98765 1000000 250 18446744073709551615";
+        let text = text.replace(" 20 0 1 0 98765", " 25 5 1 0 98765");
         assert_eq!(
-            pid_stat(text),
+            pid_stat(&text),
             Some(PidStat {
                 comm: "my (odd) proc".into(),
+                state: 'S',
+                nice: 5,
                 ppid: 1,
                 cpu_ticks: 10,
                 child_cpu_ticks: 6,

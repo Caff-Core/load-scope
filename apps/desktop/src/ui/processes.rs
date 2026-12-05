@@ -126,6 +126,8 @@ pub struct ProcessesView {
     host: Entity<Host>,
     pub table: Entity<TableState<ProcessDelegate>>,
     filter: Entity<InputState>,
+    nice: Entity<InputState>,
+    cpus: Entity<InputState>,
     pub query: ProcessQuery,
     /// Selection is kept by identity, so it follows the process across refreshes and re-sorts.
     pub selected: Option<ProcessId>,
@@ -152,6 +154,8 @@ impl ProcessesView {
         let table = cx.new(|cx| TableState::new(delegate, window, cx).col_movable(false));
         let filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name, user or PID"));
+        let nice = cx.new(|cx| InputState::new(window, cx).placeholder("-20…19"));
+        let cpus = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. 0-3,8"));
         let subscriptions = vec![
             cx.observe(&host, |this: &mut Self, host, cx| {
                 let updates = host.read(cx).model.readout_updates;
@@ -180,6 +184,8 @@ impl ProcessesView {
             host,
             table,
             filter,
+            nice,
+            cpus,
             query: ProcessQuery::default(),
             selected: None,
             details: None,
@@ -259,8 +265,11 @@ impl ProcessesView {
             });
         Some(match &self.details {
             Some((d_id, Some(d))) if *d_id == id => format!(
-                "PID {} · working directory {} · command {}{group}",
+                "PID {}{} · nice {} · processors {} · working directory {} · command {}{group}",
                 id.pid,
+                if d.suspended { " (suspended)" } else { "" },
+                d.nice,
+                text(&d.cpus),
                 text(&d.cwd),
                 text(&d.cmdline)
             ),
@@ -415,18 +424,79 @@ impl Render for ProcessesView {
                                         .update(cx, |a, cx| a.request(target.clone(), action, cx))
                                 })
                         };
-                        h_flex()
+                        // Typed inputs become actions only after parsing; bad input is explained.
+                        let tune = |id: &'static str,
+                                    input: &Entity<InputState>,
+                                    parse: fn(&str) -> Result<process_control::Action, String>| {
+                            let (target, actions, input) =
+                                (target.clone(), self.actions.clone(), input.clone());
+                            Button::new(id).small().outline().label("Set").on_click(
+                                move |_, _, cx| {
+                                    let value = input.read(cx).value().to_string();
+                                    actions.update(cx, |a, cx| match parse(&value) {
+                                        Ok(action) => a.request(target.clone(), action, cx),
+                                        Err(e) => a.reject(e, cx),
+                                    })
+                                },
+                            )
+                        };
+                        v_flex()
                             .gap_1()
-                            .child(act("end-task", process_control::Action::EndTask))
-                            .child(act("kill", process_control::Action::Kill))
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(act("end-task", process_control::Action::EndTask))
+                                    .child(act("kill", process_control::Action::Kill))
+                                    .child(act("suspend", process_control::Action::Suspend))
+                                    .child(act("resume", process_control::Action::Resume)),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .text_xs()
+                                    .child("Priority")
+                                    .child(div().w(px(70.)).child(Input::new(&self.nice).small()))
+                                    .child(tune("set-priority", &self.nice, parse_nice))
+                                    .child("Processors")
+                                    .child(div().w(px(110.)).child(Input::new(&self.cpus).small()))
+                                    .child(tune("set-affinity", &self.cpus, parse_cpus)),
+                            )
                     }))
             }))
     }
 }
 
+fn parse_nice(s: &str) -> Result<process_control::Action, String> {
+    s.trim()
+        .parse::<i8>()
+        .ok()
+        .filter(|n| process_control::NICE_RANGE.contains(n))
+        .map(process_control::Action::Priority)
+        .ok_or_else(|| "Priority must be a whole number from -20 (first) to 19 (last).".into())
+}
+
+fn parse_cpus(s: &str) -> Result<process_control::Action, String> {
+    process_control::Cpus::parse(s)
+        .map(process_control::Action::Affinity)
+        .ok_or_else(|| "Processors must be a list such as 0-3,8.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::state::processes::ProcColumn;
+
+    #[test]
+    fn typed_priority_and_processors_are_validated() {
+        use process_control::Action;
+        assert_eq!(super::parse_nice(" 5 "), Ok(Action::Priority(5)));
+        assert!(super::parse_nice("20").is_err());
+        assert!(super::parse_nice("high").is_err());
+        assert!(matches!(
+            super::parse_cpus("0-3,8"),
+            Ok(Action::Affinity(_))
+        ));
+        assert!(super::parse_cpus("").is_err());
+    }
     use crate::ui::shell::tests::open_shell;
     use gpui::{TestAppContext, VisualTestContext};
 

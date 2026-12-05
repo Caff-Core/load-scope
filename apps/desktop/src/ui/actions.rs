@@ -1,4 +1,5 @@
-//! End Task / Kill (AC-005): confirm the target, act off the UI thread, then re-check the port.
+//! Process actions (AC-005, AC-008): confirm the target, act off the UI thread, then re-check
+//! the port.
 
 use collectors::ports::{Protocol, scan};
 use gpui_kit::component::{
@@ -67,6 +68,21 @@ pub fn outcome_text(
                 action.label()
             )
         }
+        Outcome::Applied => match action {
+            Action::Suspend => format!("{who} is suspended."),
+            Action::Resume => format!("{who} is resumed."),
+            Action::Priority(n) => format!("{who} now runs at nice {n} on every thread."),
+            Action::Affinity(c) => {
+                format!("{who} may now run only on processors {c}, on every thread.")
+            }
+            Action::EndTask | Action::Kill => format!("{}: {who} done.", action.label()),
+        },
+        Outcome::Denied if matches!(action, Action::Priority(_) | Action::Affinity(_)) => {
+            format!(
+                "{} for {who} needs administrator rights; nothing was changed.",
+                action.label()
+            )
+        }
         Outcome::Exited => format!("{who} had already exited; nothing was sent."),
         Outcome::Replaced => {
             format!(
@@ -111,6 +127,14 @@ impl ActionPanel {
     pub fn request(&mut self, target: Target, action: Action, cx: &mut Context<Self>) {
         if !matches!(self.state, State::Running(..)) {
             self.state = State::Confirm(target, action);
+            cx.notify();
+        }
+    }
+
+    /// Shows why a request could not be made, e.g. an invalid priority.
+    pub fn reject(&mut self, text: String, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Running(..)) {
+            self.state = State::Done(text, None);
             cx.notify();
         }
     }
@@ -176,6 +200,20 @@ impl Render for ActionPanel {
                     ),
                     Action::Kill => format!(
                         "Kill {}? It stops immediately without cleanup (SIGKILL).",
+                        target.describe()
+                    ),
+                    Action::Suspend => format!(
+                        "Suspend {}? It stops running until resumed (SIGSTOP).",
+                        target.describe()
+                    ),
+                    Action::Resume => format!("Resume {} (SIGCONT)?", target.describe()),
+                    Action::Priority(n) => format!(
+                        "Set {} to nice {n} on every thread? Lower values run first; raising \
+                         priority usually needs administrator rights.",
+                        target.describe()
+                    ),
+                    Action::Affinity(c) => format!(
+                        "Limit {} to processors {c} on every thread?",
                         target.describe()
                     ),
                 };
@@ -259,6 +297,16 @@ mod tests {
             outcome_text(&t, Action::Kill, &Outcome::Replaced, None).contains("different process")
         );
         assert!(outcome_text(&t, Action::Kill, &Outcome::Denied, None).contains("another user"));
+        assert!(
+            outcome_text(&t, Action::Priority(-5), &Outcome::Denied, None)
+                .contains("needs administrator rights")
+        );
+        let cpus = process_control::Cpus::parse("0-1").unwrap();
+        assert!(
+            outcome_text(&t, Action::Affinity(cpus), &Outcome::Applied, None)
+                .contains("processors 0-1")
+        );
+        assert!(outcome_text(&t, Action::Suspend, &Outcome::Applied, None).contains("suspended"));
         assert!(
             outcome_text(
                 &t,

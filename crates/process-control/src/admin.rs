@@ -8,8 +8,10 @@ use std::time::Duration;
 pub const BUS_NAME: &str = "dev.caffcore.LoadScope.Helper";
 pub const OBJECT_PATH: &str = "/dev/caffcore/LoadScope/Helper";
 pub const INTERFACE: &str = "dev.caffcore.LoadScope.Helper1";
-/// The only polkit action the helper checks; future capabilities get their own action IDs.
+/// Polkit action for signals: end, kill, suspend, resume.
 pub const POLKIT_ACTION: &str = "dev.caffcore.LoadScope.signal-process";
+/// Polkit action for scheduling changes: priority and affinity.
+pub const TUNE_POLKIT_ACTION: &str = "dev.caffcore.LoadScope.tune-process";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Authorization {
@@ -184,7 +186,31 @@ mod tests {
             let (k, e, d) = o.to_wire();
             assert_eq!(Outcome::from_wire(&k, e, &d), o);
         }
-        assert_eq!(Action::from_wire("kill"), Some(Action::Kill));
-        assert_eq!(Action::from_wire("stop"), None);
+        let cpus = crate::Cpus::parse("0-3,8").unwrap();
+        for a in [
+            Action::EndTask,
+            Action::Kill,
+            Action::Suspend,
+            Action::Resume,
+            Action::Priority(-20),
+            Action::Priority(19),
+            Action::Affinity(cpus),
+        ] {
+            assert_eq!(Action::from_wire(&a.to_wire()), Some(a));
+        }
+        assert_eq!(Action::Affinity(cpus).to_wire(), "affinity:0-3,8");
+        for bad in [
+            "stop",
+            "priority:20",
+            "priority:-21",
+            "priority:x",
+            "affinity:",
+            "affinity:3-1",
+            "affinity:1024",
+        ] {
+            assert_eq!(Action::from_wire(bad), None, "{bad}");
+        }
+        assert_eq!(Action::Kill.polkit_action(), POLKIT_ACTION);
+        assert_eq!(Action::Priority(0).polkit_action(), TUNE_POLKIT_ACTION);
     }
 }

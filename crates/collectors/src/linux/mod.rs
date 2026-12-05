@@ -405,6 +405,12 @@ impl LinuxSource {
 pub struct ProcessDetails {
     pub cwd: Reading<Arc<str>>,
     pub cmdline: Reading<Arc<str>>,
+    /// Main thread's nice value; other threads can differ.
+    pub nice: i8,
+    /// Stopped by a signal such as SIGSTOP (state `T`).
+    pub suspended: bool,
+    /// Processors the main thread may run on (`Cpus_allowed_list`).
+    pub cpus: Reading<Arc<str>>,
 }
 
 fn io_reading<T>(e: &io::Error) -> Reading<T> {
@@ -418,16 +424,25 @@ fn io_reading<T>(e: &io::Error) -> Reading<T> {
 /// `None` when `id` no longer names a running process (exited, or its PID was reused).
 pub fn process_details(id: ProcessId) -> Option<ProcessDetails> {
     let dir = PathBuf::from(format!("/proc/{}", id.pid));
-    let alive = |dir: &Path| {
+    let stat = |dir: &Path| {
         fs::read_to_string(dir.join("stat"))
             .ok()
             .and_then(|t| parse::pid_stat(&t))
-            .is_some_and(|s| s.start_ticks == id.start_ticks)
+            .filter(|s| s.start_ticks == id.start_ticks)
     };
-    if !alive(&dir) {
-        return None;
-    }
+    let alive = |dir: &Path| stat(dir).is_some();
+    let s = stat(&dir)?;
     let details = ProcessDetails {
+        nice: s.nice,
+        suspended: s.state == 'T',
+        cpus: fs::read_to_string(dir.join("status")).map_or_else(
+            |e| io_reading(&e),
+            |t| {
+                t.lines()
+                    .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
+                    .map_or(Reading::Unavailable, |v| Reading::Value(v.trim().into()))
+            },
+        ),
         cwd: fs::read_link(dir.join("cwd")).map_or_else(
             |e| io_reading(&e),
             |p| Reading::Value(p.to_string_lossy().into()),

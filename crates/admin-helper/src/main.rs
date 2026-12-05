@@ -1,7 +1,8 @@
 //! load-scope-helper: a system-bus service started on demand by D-Bus activation, running as
-//! root. It performs one narrowly scoped operation, signalling a process, and only after polkit
-//! authorizes the calling bus client for `dev.caffcore.LoadScope.signal-process`. polkit owns
-//! prompting, temporary authorization and expiry; the helper keeps no authorization state.
+//! root. It performs typed process actions only after polkit authorizes the calling bus client:
+//! signals (end, kill, suspend, resume) under `dev.caffcore.LoadScope.signal-process`, priority
+//! and affinity under `dev.caffcore.LoadScope.tune-process`. polkit owns prompting, temporary
+//! authorization and expiry; the helper keeps no authorization state.
 
 use monitor_core::ProcessId;
 use process_control::{
@@ -29,7 +30,7 @@ fn now_secs() -> u64 {
 }
 
 /// Asks polkit about the caller, identified by its unique bus name from the message header.
-async fn authorize(conn: &Connection, sender: &str) -> Authorization {
+async fn authorize(conn: &Connection, sender: &str, action_id: &str) -> Authorization {
     const ALLOW_USER_INTERACTION: u32 = 1;
     let subject = (
         "system-bus-name",
@@ -42,13 +43,7 @@ async fn authorize(conn: &Connection, sender: &str) -> Authorization {
             "/org/freedesktop/PolicyKit1/Authority",
             Some("org.freedesktop.PolicyKit1.Authority"),
             "CheckAuthorization",
-            &(
-                subject,
-                admin::POLKIT_ACTION,
-                details,
-                ALLOW_USER_INTERACTION,
-                "",
-            ),
+            &(subject, action_id, details, ALLOW_USER_INTERACTION, ""),
         )
         .await;
     match reply.and_then(|m| {
@@ -68,8 +63,10 @@ struct Helper;
 
 #[interface(name = "dev.caffcore.LoadScope.Helper1")]
 impl Helper {
-    /// Sends End Task (`end-task`) or Kill (`kill`) to `pid` if it still started at
-    /// `start_ticks`. Returns (kind, exited, detail) as encoded by `Outcome::to_wire`.
+    /// Performs a typed action (`Action::to_wire`: `end-task`, `kill`, `suspend`, `resume`,
+    /// `priority:N`, `affinity:LIST`) on `pid` if it still started at `start_ticks`. Returns
+    /// (kind, exited, detail) as encoded by `Outcome::to_wire`. The name predates non-signal
+    /// actions and is kept for compatibility with installed desktops.
     async fn signal_process(
         &self,
         pid: u32,
@@ -89,7 +86,7 @@ impl Helper {
         let outcome = match admin::precheck(target, std::process::id()) {
             Err(outcome) => outcome,
             Ok(()) => {
-                let auth = authorize(conn, &sender).await;
+                let auth = authorize(conn, &sender, action.polkit_action()).await;
                 // Waiting for exit blocks; keep it off the bus executor.
                 let (tx, rx) = async_channel::bounded(1);
                 std::thread::spawn(move || {
