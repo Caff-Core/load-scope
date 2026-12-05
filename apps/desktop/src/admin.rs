@@ -10,12 +10,16 @@ use std::{
 };
 use zbus::{Connection, OwnedVariant, Variant};
 
+const LINUX_ONLY: &str = "administrator actions are available only on Linux for now";
 const POLKIT: &str = "org.freedesktop.PolicyKit1";
 const POLKIT_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const POLKIT_IFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 
 /// Asks the helper to act; polkit prompts if no authorization is held.
 pub fn request(target: ProcessId, action: Action) -> Outcome {
+    if cfg!(not(target_os = "linux")) {
+        return Outcome::Unsupported(LINUX_ONLY.into());
+    }
     let reply = zbus::block_on(async {
         let conn = Connection::system().await?;
         conn.call_method(
@@ -39,6 +43,7 @@ pub fn request(target: ProcessId, action: Action) -> Outcome {
 }
 
 /// Whether the system bus can start the helper (installed) or already runs it. Never prompts.
+#[cfg(target_os = "linux")]
 pub fn helper_installed() -> Result<bool, String> {
     zbus::block_on(async {
         let conn = Connection::system().await?;

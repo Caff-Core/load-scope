@@ -35,6 +35,13 @@ pub struct System {
     pub services: Vec<(Scope, ServiceList)>,
 }
 
+/// Why drives, sensors, startup apps and services are not shown.
+const NOT_READ: &str = if cfg!(target_os = "linux") {
+    "not available for fixture data."
+} else {
+    "not read on this platform yet."
+};
+
 pub struct HardwareView {
     /// `None` for fixture data: no real hardware is read.
     reader: Option<Arc<Mutex<HardwareReader>>>,
@@ -108,9 +115,9 @@ impl HardwareView {
             .on_click(cx.listener(|this, _, _, cx| this.load_system(cx)));
         let Some(system) = &self.system else {
             return div().child(if self.reader.is_none() {
-                "Startup apps and services are not available for fixture data."
+                format!("Startup apps and services are {NOT_READ}")
             } else {
-                "Reading…"
+                "Reading…".into()
             });
         };
         let table = v_flex().font_family("monospace").text_sm();
@@ -286,7 +293,7 @@ impl HardwareView {
     fn hardware_body(&self, live: bool, data: Option<&Hardware>, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         match (live, data) {
-            (false, _) => div().child("Hardware readings are not available for fixture data."),
+            (false, _) => div().child(format!("Hardware readings are {NOT_READ}")),
             (true, None) => div().child("Reading hardware…"),
             (true, Some(hw)) => match self.tab {
                 Tab::Startup | Tab::Services => div(),

@@ -27,3 +27,28 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo nextest run --locked --workspace --no-tests=warn
       - run: cargo build --locked --release
+
+  # AC-008 baseline adapters: build and test on each declared platform and record what a
+  # normal-user session there can observe.
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo nextest run --locked --workspace --no-tests=warn
+      - name: Capability record
+        shell: bash
+        run: |
+          cargo run --locked -p load-scope -- capabilities | tee "capabilities-${{ runner.os }}.md"
+          cat "capabilities-${{ runner.os }}.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capabilities-${{ runner.os }}
+          path: capabilities-${{ runner.os }}.md

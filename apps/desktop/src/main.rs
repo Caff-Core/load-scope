@@ -35,7 +35,20 @@ fn route_from_args() -> state::navigation::Route {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn record(_: &[String]) -> ! {
+    eprintln!("load-scope: recording is available only on Linux for now");
+    std::process::exit(2);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mark(_: &[String]) -> ! {
+    eprintln!("load-scope: recording is available only on Linux for now; phase not marked");
+    std::process::exit(0);
+}
+
 /// `load-scope record [--] <command> [args…]`: headless; exits with the command's code (AC-007).
+#[cfg(target_os = "linux")]
 fn record(args: &[String]) -> ! {
     let command = match args.first().map(String::as_str) {
         Some("--") => &args[1..],
@@ -73,6 +86,7 @@ fn record(args: &[String]) -> ! {
 }
 
 /// `load-scope mark <phase>`: marks a phase inside `load-scope record`; a no-op elsewhere.
+#[cfg(target_os = "linux")]
 fn mark(args: &[String]) -> ! {
     let name = args.join(" ");
     if name.trim().is_empty() {
