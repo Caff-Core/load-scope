@@ -202,6 +202,10 @@ impl Host {
         }
     }
 
+    pub fn feed(&self) -> &Feed {
+        &self.feed
+    }
+
     pub fn dropped(&self) -> u64 {
         self.feed.dropped()
     }

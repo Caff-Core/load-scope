@@ -35,14 +35,25 @@ fn missing<T>(r: &Reading<f32>) -> Reading<T> {
     }
 }
 
+/// What the last refresh read for one process.
+struct Seen {
+    cpu_ticks: u64,
+    /// Storage read + write bytes, when read and readable.
+    io: Option<u64>,
+    at: Duration,
+    /// The owner never changes for one identity, so `status` is read once.
+    user: Reading<Arc<str>>,
+}
+
 pub struct LinuxSource {
     proc: PathBuf,
     sys: PathBuf,
     prev_cpu: Option<(parse::Ticks, Vec<parse::Ticks>)>,
     disk: (Counter, Counter),
     net: (Counter, Counter),
-    /// Per process: CPU ticks, storage I/O bytes when readable, and when they were read.
-    prev_proc: HashMap<ProcessId, (u64, Option<u64>, Duration)>,
+    prev_proc: HashMap<ProcessId, Seen>,
+    /// Read `/proc/<pid>/io` (Disk I/O column); off while the process table is hidden.
+    details: bool,
     processes: Arc<[ProcessRow]>,
     processes_at: Option<Duration>,
     users: HashMap<u32, Arc<str>>,
@@ -71,6 +82,7 @@ impl LinuxSource {
             disk: Default::default(),
             net: Default::default(),
             prev_proc: HashMap::new(),
+            details: true,
             processes: Arc::from([]),
             processes_at: None,
             users,
@@ -212,36 +224,55 @@ impl LinuxSource {
                 pid,
                 start_ticks: stat.start_ticks,
             };
-            let prev = self.prev_proc.get(&id).copied();
-            let cpu = match prev {
-                Some((ticks, _, t0)) if at > t0 && stat.cpu_ticks >= ticks => Reading::Value(
-                    ((stat.cpu_ticks - ticks) as f64 / self.clk_tck / (at - t0).as_secs_f64()
+            let prev = self.prev_proc.remove(&id);
+            let cpu = match &prev {
+                Some(p) if at > p.at && stat.cpu_ticks >= p.cpu_ticks => Reading::Value(
+                    ((stat.cpu_ticks - p.cpu_ticks) as f64
+                        / self.clk_tck
+                        / (at - p.at).as_secs_f64()
                         * 100.0) as f32,
                 ),
                 _ => Reading::Unavailable,
             };
-            let io_total = fs::read_to_string(entry.path().join("io"))
-                .map(|t| parse::pid_io(&t).map(|(r, w)| r + w));
-            let disk_io = match (&io_total, prev) {
-                (Err(e), _) if e.kind() == io::ErrorKind::PermissionDenied => Reading::Denied,
-                (Ok(Some(now)), Some((_, Some(then), t0))) if at > t0 && *now >= then => {
-                    Reading::Value((now - then) as f64 / (at - t0).as_secs_f64())
-                }
+            // Not collected while the table is hidden: a gap, not zero.
+            let io_total = self.details.then(|| {
+                fs::read_to_string(entry.path().join("io"))
+                    .map(|t| parse::pid_io(&t).map(|(r, w)| r + w))
+            });
+            let disk_io = match (&io_total, &prev) {
+                (Some(Err(e)), _) if e.kind() == io::ErrorKind::PermissionDenied => Reading::Denied,
+                (Some(Ok(Some(now))), Some(p)) => match p.io {
+                    Some(then) if at > p.at && *now >= then => {
+                        Reading::Value((now - then) as f64 / (at - p.at).as_secs_f64())
+                    }
+                    _ => Reading::Unavailable,
+                },
                 _ => Reading::Unavailable,
             };
-            seen.insert(id, (stat.cpu_ticks, io_total.ok().flatten(), at));
-            let user = match fs::read_to_string(entry.path().join("status")) {
-                Ok(t) => parse::status_uid(&t).map_or(Reading::Unavailable, |uid| {
-                    Reading::Value(
-                        self.users
-                            .get(&uid)
-                            .cloned()
-                            .unwrap_or_else(|| Arc::from(uid.to_string())),
-                    )
-                }),
-                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Reading::Denied,
-                Err(_) => Reading::Unavailable,
+            let user = match prev {
+                Some(p) => p.user,
+                None => match fs::read_to_string(entry.path().join("status")) {
+                    Ok(t) => parse::status_uid(&t).map_or(Reading::Unavailable, |uid| {
+                        Reading::Value(
+                            self.users
+                                .get(&uid)
+                                .cloned()
+                                .unwrap_or_else(|| Arc::from(uid.to_string())),
+                        )
+                    }),
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Reading::Denied,
+                    Err(_) => Reading::Unavailable,
+                },
             };
+            seen.insert(
+                id,
+                Seen {
+                    cpu_ticks: stat.cpu_ticks,
+                    io: io_total.and_then(|r| r.ok().flatten()),
+                    at,
+                    user: user.clone(),
+                },
+            );
             rows.push(ProcessRow {
                 id,
                 name: stat.comm.into(),
@@ -311,6 +342,21 @@ impl Source for LinuxSource {
             processes: self.processes(at),
         }
     }
+
+    fn resume(&mut self) {
+        self.prev_cpu = None;
+        self.disk = Default::default();
+        self.net = Default::default();
+        // Keep the cached users; drop the per-process rate baselines.
+        for p in self.prev_proc.values_mut() {
+            p.at = Duration::MAX; // later than any sample: no rate until the next refresh
+        }
+        self.processes_at = None;
+    }
+
+    fn set_process_details(&mut self, wanted: bool) {
+        self.details = wanted;
+    }
 }
 
 #[cfg(test)]
@@ -377,6 +423,48 @@ mod tests {
             None,
             "different start time is a different process"
         );
+    }
+
+    /// Hidden table: no Disk I/O reads, reported as a gap. Resume: the first rates are gaps.
+    #[test]
+    fn details_off_and_resume_give_gaps_not_zero() {
+        if !Path::new("/proc/self/io").exists() {
+            eprintln!("skipped: no /proc/<pid>/io");
+            return;
+        }
+        let me = std::process::id();
+        let mine = |s: &HostSnapshot| {
+            s.processes
+                .iter()
+                .find(|p| p.id.pid == me)
+                .cloned()
+                .unwrap()
+        };
+        let mut src = LinuxSource::default();
+        src.set_process_details(false);
+        src.sample(0, Duration::ZERO);
+        let s = src.sample(1, Duration::from_secs(2));
+        assert_eq!(mine(&s).disk_io, Reading::Unavailable);
+        assert!(mine(&s).cpu_percent.value().is_some(), "CPU still measured");
+        assert!(
+            matches!(mine(&s).user, Reading::Value(_)),
+            "user cached from first read"
+        );
+        src.set_process_details(true);
+        let s = src.sample(2, Duration::from_secs(4));
+        assert_eq!(mine(&s).disk_io, Reading::Unavailable, "no baseline yet");
+        let s = src.sample(3, Duration::from_secs(6));
+        assert!(mine(&s).disk_io.value().is_some());
+
+        src.resume();
+        let s = src.sample(4, Duration::from_secs(60));
+        assert_eq!(s.cpu.total_percent, Reading::Unavailable);
+        assert_eq!(s.disk.read, Reading::Unavailable);
+        assert_eq!(mine(&s).cpu_percent, Reading::Unavailable);
+        assert_eq!(mine(&s).disk_io, Reading::Unavailable);
+        assert!(matches!(mine(&s).user, Reading::Value(_)));
+        let s = src.sample(5, Duration::from_secs(62));
+        assert!(mine(&s).cpu_percent.value().is_some());
     }
 
     #[test]

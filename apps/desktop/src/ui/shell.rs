@@ -58,6 +58,7 @@ pub struct Shell {
     settings: Entity<SettingsView>,
     _observe_host: Subscription,
     _observe_appearance: Subscription,
+    _observe_visibility: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -70,6 +71,9 @@ impl Shell {
             Some(spec) => Host::fixture(spec, Cadence::default(), cx),
             None => Host::live(Cadence::default(), cx),
         });
+        host.read(cx)
+            .feed()
+            .set_process_details(Route::default() == Route::Processes);
         let processes = cx.new(|cx| ProcessesView::new(host.clone(), window, cx));
         let ports = cx.new(|cx| PortsView::new(window, cx));
         let search =
@@ -112,6 +116,13 @@ impl Shell {
             _observe_appearance: cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(theme::is_dark(window.appearance()), cx)
             }),
+            // Minimized or suspended by the compositor: stop sampling until shown (AC-004).
+            _observe_visibility: cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                this.host
+                    .read(cx)
+                    .feed()
+                    .set_paused(!visibility.is_visible());
+            }),
         }
     }
 
@@ -120,6 +131,10 @@ impl Shell {
             self.route = route;
             self.processes
                 .update(cx, |p, cx| p.set_visible(route == Route::Processes, cx));
+            self.host
+                .read(cx)
+                .feed()
+                .set_process_details(route == Route::Processes);
             cx.notify();
         }
         if route != Route::Ports {
@@ -345,7 +360,7 @@ pub(crate) mod tests {
     use crate::state::navigation::Route;
     use gpui::{
         AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
-        VisualTestContext,
+        VisualTestContext, WindowVisibility,
     };
     use monitor_core::fixture::FixtureSpec;
 
@@ -381,6 +396,32 @@ pub(crate) mod tests {
             prefer_character_input: false,
         });
         cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    /// Samples arriving at the host, waiting up to `ms` for at least `want` more.
+    fn samples_after(cx: &mut VisualTestContext, shell: &Entity<Shell>, ms: u64, want: u64) -> u64 {
+        let host = shell.read_with(cx, |s, _| s.host.clone());
+        let start = host.read_with(cx, |h, _| h.model.samples);
+        for _ in 0..ms {
+            cx.run_until_parked();
+            if host.read_with(cx, |h, _| h.model.samples) >= start.saturating_add(want) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        host.read_with(cx, |h, _| h.model.samples) - start
+    }
+
+    /// AC-004: a hidden (minimized or suspended) window stops sampling; showing it resumes.
+    #[gpui::test]
+    fn hidden_window_pauses_sampling(cx: &mut TestAppContext) {
+        let (mut cx, shell) = open_shell(cx);
+        assert!(samples_after(&mut cx, &shell, 3000, 1) >= 1);
+        cx.simulate_visibility_change(WindowVisibility::Hidden);
+        samples_after(&mut cx, &shell, 50, u64::MAX); // drain anything already queued
+        assert_eq!(samples_after(&mut cx, &shell, 1200, u64::MAX), 0);
+        cx.simulate_visibility_change(WindowVisibility::Visible);
+        assert!(samples_after(&mut cx, &shell, 3000, 1) >= 1);
     }
 
     #[gpui::test]

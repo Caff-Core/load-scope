@@ -16,6 +16,7 @@ Run `cargo run -p load-scope` (Wayland) and `WAYLAND_DISPLAY= cargo run -p load-
 | Edge resizing works on all sides | Not run | Not run |
 | Tab reaches Minimize, Maximize, Close with a visible focus ring; Enter/Space activate | Not run | Not run |
 | OS shortcuts (Super+Up/Down, Alt+F4) still work | Not run | Not run |
+| Minimized for 60 s: average CPU at or below 0.5% (`top -p <pid>`); restoring resumes charts with a visible gap | Not run | Not run |
 
 Known behavior: controls are only drawn under client-side decorations. When the window manager forces server-side decorations (X11 without compositor, some Wayland compositors), its own title bar provides them.
 
