@@ -14,6 +14,35 @@ An open-source, Linux-first Rust desktop monitor for developers. Find what owns 
 
 This pack is a specification baseline. Product tests are **Not run**.
 
+## Build and run (Linux)
+
+Requires a Wayland or X11 graphical session with a working Vulkan driver. The Rust toolchain (1.100.1) is pinned in `rust-toolchain.toml` and installed by rustup automatically.
+
+Fedora:
+
+```sh
+sudo dnf install gcc gcc-c++ clang pkgconf-pkg-config fontconfig-devel wayland-devel \
+  libxkbcommon-x11-devel libxcb-devel openssl-devel libzstd-devel vulkan-loader
+```
+
+Ubuntu 24.04:
+
+```sh
+sudo apt install gcc g++ clang pkg-config libfontconfig-dev libwayland-dev \
+  libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1
+```
+
+Run, test and build:
+
+```sh
+cargo run -p load-scope                 # debug
+cargo install cargo-nextest --locked    # once
+cargo nextest run --workspace
+cargo build --release && ./target/release/load-scope
+```
+
+UI dependencies are pinned together: `gpui-kit =0.12.0`, which hard-pins its Zed GPUI snapshot `gpui-pre =0.3.15`. Upgrade them as a pair and check `cargo tree -i gpui-pre` resolves a single version.
+
 Contributors and coding agents: see [AGENTS.md](AGENTS.md).
 
 ## License
