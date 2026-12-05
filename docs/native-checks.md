@@ -21,7 +21,7 @@ Known behavior: controls are only drawn under client-side decorations. When the 
 
 # Shield authorization (TEST-006, native, opt-in)
 
-The authorization boundary is tested automatically with a mock authorizer (`process-control` `admin` tests: refusal, cancellation, authorization error, stale target without prompting, target gone during the prompt). The polkit wire format is checked against the real authority with `LOAD_SCOPE_NATIVE_POLKIT=1 cargo nextest run native_polkit` (non-interactive, never prompts). Everything below needs the helper installed:
+The authorization boundary is tested automatically with a mock authorizer (`process-control` `admin` tests: refusal, cancellation, authorization error, stale or missing target reported only after authorization, target gone during the prompt). The polkit wire format is checked against the real authority with `LOAD_SCOPE_NATIVE_POLKIT=1 cargo nextest run native_polkit` (non-interactive, never prompts). Everything below needs the helper installed:
 
 ```sh
 cargo build --release

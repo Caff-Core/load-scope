@@ -1,7 +1,7 @@
 //! The privileged boundary (AC-006), independent of D-Bus so it can be tested with a mock
 //! authorizer. The helper resolves the caller from the bus, asks polkit, and calls [`handle`].
 
-use crate::{Action, Outcome, Scope, act_in, identity};
+use crate::{Action, Outcome, Scope, act_in};
 use monitor_core::ProcessId;
 use std::time::Duration;
 
@@ -21,18 +21,17 @@ pub enum Authorization {
     Error(String),
 }
 
-/// Checks that need no authorization; a stale or forbidden target never triggers a prompt.
+/// Checks that need no authorization. It deliberately does not look the target up: the helper
+/// runs as root and could see processes hidden from the caller (`hidepid`), so whether a PID
+/// exists is only reported after polkit authorizes the caller. The desktop rejects stale targets
+/// before calling, so a stale target reaching the prompt needs a race.
 pub fn precheck(target: ProcessId, helper_pid: u32) -> Result<(), Outcome> {
     if target.pid <= 1 || target.pid == helper_pid {
         return Err(Outcome::Unsupported(
             "refusing to signal init or the helper".into(),
         ));
     }
-    match identity(target.pid) {
-        None => Err(Outcome::Exited),
-        Some((start, _)) if start != target.start_ticks => Err(Outcome::Replaced),
-        Some(_) => Ok(()),
-    }
+    Ok(())
 }
 
 /// Runs an authorized action. Identity is revalidated after pinning, because the prompt may
@@ -63,6 +62,7 @@ pub fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity;
     use std::process::{Child, Command};
 
     fn sleeper() -> (Child, ProcessId) {
@@ -107,12 +107,22 @@ mod tests {
         let _ = child.wait();
     }
 
+    /// Unauthorized callers learn nothing about the target; authorized ones get the real result.
     #[test]
-    fn stale_target_is_refused_without_prompting() {
+    fn stale_target_is_only_reported_after_authorization() {
         let (mut child, mut id) = sleeper();
         id.start_ticks += 1;
-        let outcome = handle(id, Action::Kill, 0, || panic!("must not prompt"), WAIT);
-        assert_eq!(outcome, Outcome::Replaced);
+        let gone = ProcessId {
+            pid: u32::MAX - 1,
+            start_ticks: 0,
+        };
+        for t in [id, gone] {
+            let refused = handle(t, Action::Kill, 0, || Authorization::NotAuthorized, WAIT);
+            assert_eq!(refused, Outcome::NotAuthorized);
+        }
+        let authorized = handle(id, Action::Kill, 0, || Authorization::Authorized, WAIT);
+        assert_eq!(authorized, Outcome::Replaced);
+        assert!(child.try_wait().unwrap().is_none());
         let _ = (child.kill(), child.wait());
         assert!(matches!(
             handle(
