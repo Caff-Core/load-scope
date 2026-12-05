@@ -4,7 +4,8 @@ pub mod parse;
 
 use crate::Source;
 use monitor_core::{
-    CpuSample, HostSnapshot, IoSample, MemorySample, ProcessId, ProcessRow, Reading,
+    CpuSample, Group, GroupKind, HostSnapshot, IoSample, MemorySample, ProcessId, ProcessRow,
+    Reading,
     rates::{Counter, busy_percent},
 };
 use std::{
@@ -43,6 +44,107 @@ struct Seen {
     at: Duration,
     /// The owner never changes for one identity, so `status` is read once.
     user: Reading<Arc<str>>,
+    /// Resolved once per identity while the process table is shown.
+    /// shortcut: a later `cd` is not noticed; re-resolve on a timer if that matters.
+    group: Option<Reading<Group>>,
+}
+
+/// Unit name prefix `load-scope record` gives its scope, so recorded workloads are known.
+pub const WORKLOAD_SCOPE_PREFIX: &str = "load-scope-run-";
+
+/// Workload or container membership from a cgroup v2 path.
+pub fn classify_cgroup(path: &str) -> Option<(GroupKind, String)> {
+    for seg in path.split('/') {
+        if let Some(rest) = seg.strip_prefix(WORKLOAD_SCOPE_PREFIX) {
+            let run = rest.trim_end_matches(".scope");
+            return Some((GroupKind::Workload, format!("recording {run}")));
+        }
+        let id = ["docker-", "libpod-", "cri-containerd-", "crio-"]
+            .iter()
+            .find_map(|p| seg.strip_prefix(p)?.strip_suffix(".scope"));
+        if let Some(id) =
+            id.filter(|id| id.len() >= 12 && id.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Some((GroupKind::Container, format!("container {}", &id[..12])));
+        }
+    }
+    None
+}
+
+/// Files that mark a project root; a Git root wins over a nearer manifest.
+const PROJECT_MARKERS: [&str; 5] = [
+    ".git",
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+];
+
+/// The project containing `cwd`, searching up to (not including) `/` and the home directory.
+pub fn project_of(cwd: &Path, home: Option<&Path>) -> Option<(String, String)> {
+    let mut nearest = None;
+    for dir in cwd.ancestors() {
+        if dir.parent().is_none() || Some(dir) == home {
+            break;
+        }
+        for marker in PROJECT_MARKERS {
+            if dir.join(marker).exists() {
+                if marker == ".git" {
+                    return Some(describe_project(cwd)((dir, marker)));
+                }
+                nearest.get_or_insert((dir, marker));
+            }
+        }
+    }
+    nearest.map(describe_project(cwd))
+}
+
+fn describe_project(cwd: &Path) -> impl Fn((&Path, &str)) -> (String, String) + '_ {
+    move |(dir, marker)| {
+        let name = dir
+            .file_name()
+            .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into());
+        (
+            name,
+            format!(
+                "working directory {}; {} exists",
+                cwd.display(),
+                dir.join(marker).display()
+            ),
+        )
+    }
+}
+
+/// Group membership with evidence: recorded workload or container from the cgroup, else the
+/// project around the working directory. Unknown when none applies or access is denied.
+pub fn group_of(proc: &Path, pid: u32) -> Reading<Group> {
+    let dir = proc.join(pid.to_string());
+    let cgroup = fs::read_to_string(dir.join("cgroup")).ok();
+    let cgroup_path = cgroup
+        .as_deref()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::")));
+    if let Some(path) = cgroup_path
+        && let Some((kind, label)) = classify_cgroup(path)
+    {
+        return Reading::Value(Group {
+            kind,
+            label: label.into(),
+            evidence: format!("cgroup {path}").into(),
+        });
+    }
+    let cwd = match fs::read_link(dir.join("cwd")) {
+        Ok(c) => c,
+        Err(e) => return io_reading(&e),
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match project_of(&cwd, home.as_deref()) {
+        Some((label, evidence)) => Reading::Value(Group {
+            kind: GroupKind::Project,
+            label: label.into(),
+            evidence: evidence.into(),
+        }),
+        None => Reading::Unavailable,
+    }
 }
 
 pub struct LinuxSource {
@@ -250,7 +352,7 @@ impl LinuxSource {
                 _ => Reading::Unavailable,
             };
             let user = match prev {
-                Some(p) => p.user,
+                Some(ref p) => p.user.clone(),
                 None => match fs::read_to_string(entry.path().join("status")) {
                     Ok(t) => parse::status_uid(&t).map_or(Reading::Unavailable, |uid| {
                         Reading::Value(
@@ -264,9 +366,15 @@ impl LinuxSource {
                     Err(_) => Reading::Unavailable,
                 },
             };
+            let group = match prev.as_ref().and_then(|p| p.group.clone()) {
+                Some(g) => Some(g),
+                None if self.details => Some(group_of(&self.proc, pid)),
+                None => None,
+            };
             seen.insert(
                 id,
                 Seen {
+                    group: group.clone(),
                     cpu_ticks: stat.cpu_ticks,
                     io: io_total.and_then(|r| r.ok().flatten()),
                     at,
@@ -280,6 +388,8 @@ impl LinuxSource {
                 cpu_percent: cpu,
                 memory_bytes: Reading::Value(stat.rss_pages * self.page),
                 disk_io,
+                // Not resolved while the table is hidden: unknown, not a guess.
+                group: group.unwrap_or(Reading::Unavailable),
             });
         }
         self.prev_proc = seen;
@@ -465,6 +575,63 @@ mod tests {
         assert!(matches!(mine(&s).user, Reading::Value(_)));
         let s = src.sample(5, Duration::from_secs(62));
         assert!(mine(&s).cpu_percent.value().is_some());
+    }
+
+    #[test]
+    fn cgroup_paths_name_workloads_and_containers() {
+        let w =
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/load-scope-run-42-1700.scope";
+        assert_eq!(
+            classify_cgroup(w),
+            Some((GroupKind::Workload, "recording 42-1700".into()))
+        );
+        let c = "/machine.slice/libpod-0123456789abcdef0123.scope/container";
+        assert_eq!(
+            classify_cgroup(c),
+            Some((GroupKind::Container, "container 0123456789ab".into()))
+        );
+        assert_eq!(classify_cgroup("/system.slice/docker-notahex.scope"), None);
+        assert_eq!(
+            classify_cgroup("/user.slice/app.slice/run-p1-i2.scope"),
+            None
+        );
+    }
+
+    /// A Git root wins over a nearer manifest; nothing found is unknown, and the search stops
+    /// at the home directory.
+    #[test]
+    fn project_roots_from_working_directory() {
+        let base = std::env::temp_dir().join(format!("load-scope-proj-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let crate_dir = base.join("repo/crates/core/src");
+        fs::create_dir_all(&crate_dir).unwrap();
+        fs::create_dir_all(base.join("repo/.git")).unwrap();
+        fs::write(base.join("repo/crates/core/Cargo.toml"), "").unwrap();
+        let (label, evidence) = project_of(&crate_dir, None).unwrap();
+        assert_eq!(label, "repo");
+        assert!(evidence.ends_with("repo/.git exists"), "{evidence}");
+        fs::remove_dir_all(base.join("repo/.git")).unwrap();
+        assert_eq!(project_of(&crate_dir, None).unwrap().0, "core");
+        assert_eq!(
+            project_of(&crate_dir, Some(&base.join("repo/crates/core"))),
+            None
+        );
+        assert_eq!(project_of(&base, None), None);
+
+        // A live process in the project gets the group with its evidence.
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .current_dir(&crate_dir)
+            .spawn()
+            .unwrap();
+        match group_of(Path::new("/proc"), child.id()) {
+            Reading::Value(g) => {
+                assert_eq!((g.kind, g.label.as_ref()), (GroupKind::Project, "core"));
+            }
+            // (Run outside `load-scope record`: inside one, the workload scope wins.)
+            other => panic!("unexpected {other:?}"),
+        }
+        let _ = (child.kill(), child.wait());
     }
 
     #[test]
