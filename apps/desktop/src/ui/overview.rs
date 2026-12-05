@@ -214,7 +214,7 @@ pub fn overview(
             )
             .child(
                 div().h(px(120.)).w_full().child(LineChart {
-                    id: c.id,
+                    id: c.id.into(),
                     label: format!(
                         "{} over the last {} seconds: {}",
                         c.title,
@@ -271,6 +271,7 @@ mod tests {
         let point = |at, disk| Point {
             at,
             cpu: Reading::Value(12.5),
+            per_cpu: std::sync::Arc::from([]),
             memory: Reading::Value(40.0),
             pressure: Reading::Denied,
             disk,

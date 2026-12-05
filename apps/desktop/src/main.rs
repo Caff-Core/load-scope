@@ -18,7 +18,7 @@ fn fixture_from_args() -> Option<monitor_core::fixture::FixtureSpec> {
     }
 }
 
-/// `--route=<overview|processes|ports|settings>` opens on a route (used for measurements).
+/// `--route=<overview|cpu|processes|ports|runs|settings>` opens on a route (used for measurements).
 fn route_from_args() -> state::navigation::Route {
     use state::navigation::Route;
     let arg = std::env::args().find_map(|a| a.strip_prefix("--route=").map(str::to_lowercase));

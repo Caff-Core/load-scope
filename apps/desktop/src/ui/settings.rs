@@ -147,7 +147,7 @@ mod tests {
             change(window, cx, |a| a.prefs.mode = AppearanceMode::Light);
             assert_eq!(Theme::global(cx).theme_name().as_ref(), "Paper");
         });
-        cx.simulate_keystrokes("ctrl-5");
+        cx.simulate_keystrokes(crate::state::navigation::Route::Settings.shortcut());
         cx.run_until_parked();
     }
 

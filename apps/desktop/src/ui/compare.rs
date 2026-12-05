@@ -188,7 +188,7 @@ pub fn compare(
             )
             .child(
                 div().h(px(110.)).w_full().child(LineChart {
-                    id: m.id,
+                    id: m.id.into(),
                     label: format!(
                         "{} of run A (solid) and run B (dashed) from command start",
                         m.title

@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod chart;
 pub mod compare;
+pub mod cpu;
 pub mod header;
 pub mod overview;
 pub mod ports;

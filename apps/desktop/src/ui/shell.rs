@@ -2,6 +2,7 @@
 
 use crate::admin::Shield;
 use crate::state::{host::Host, navigation::Route};
+use crate::ui::cpu::CpuView;
 use crate::ui::header::{Header, window_action_handlers};
 use crate::ui::ports::{PortsEvent, PortsView};
 use crate::ui::processes::ProcessesView;
@@ -24,12 +25,13 @@ use monitor_core::{Cadence, fixture::FixtureSpec};
 
 actions!(
     shell,
-    [GoOverview, GoProcesses, GoPorts, GoRuns, GoSettings]
+    [GoOverview, GoCpu, GoProcesses, GoPorts, GoRuns, GoSettings]
 );
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(Route::Overview.shortcut(), GoOverview, None),
+        KeyBinding::new(Route::Cpu.shortcut(), GoCpu, None),
         KeyBinding::new(Route::Processes.shortcut(), GoProcesses, None),
         KeyBinding::new(Route::Ports.shortcut(), GoPorts, None),
         KeyBinding::new(Route::Runs.shortcut(), GoRuns, None),
@@ -40,6 +42,7 @@ pub fn bind_keys(cx: &mut App) {
 fn icon(route: Route) -> IconName {
     match route {
         Route::Overview => IconName::LayoutDashboard,
+        Route::Cpu => IconName::Cpu,
         Route::Processes => IconName::SquareTerminal,
         Route::Ports => IconName::Network,
         Route::Runs => IconName::Play,
@@ -54,6 +57,7 @@ pub struct Shell {
     pub host: Entity<Host>,
     /// Shared chart cursor: the time under the pointer on any Overview chart.
     pub cursor: Option<Duration>,
+    pub cpu: Entity<CpuView>,
     pub processes: Entity<ProcessesView>,
     pub ports: Entity<PortsView>,
     pub runs: Entity<RunsView>,
@@ -82,6 +86,9 @@ impl Shell {
             .feed()
             .set_process_details(Route::default() == Route::Processes);
         let processes = cx.new(|cx| ProcessesView::new(host.clone(), window, cx));
+        let cpu = cx.new(|cx| CpuView::new(host.clone(), false, cx));
+        let window_id = window.window_handle().window_id();
+        host.update(cx, |h, _| h.set_window_visible(window_id, Some(true)));
         let ports = cx.new(|cx| PortsView::new(window, cx));
         let runs = cx.new(|_| RunsView::new(persistence::data_dir().map(|d| d.join("runs"))));
         let search =
@@ -105,6 +112,11 @@ impl Shell {
                     _ => {}
                 },
             ),
+            // A pop-out may outlive this window; stop counting it once it closes.
+            cx.on_release({
+                let host = host.clone();
+                move |_, cx| host.update(cx, |h, _| h.set_window_visible(window_id, None))
+            }),
         ];
         Self {
             header: cx.new(|_| Header::new("load-scope")),
@@ -113,6 +125,7 @@ impl Shell {
             cursor: None,
             _observe_host: cx.observe(&host, |_, _, cx| cx.notify()),
             host,
+            cpu,
             processes,
             ports,
             runs,
@@ -125,13 +138,16 @@ impl Shell {
             _observe_appearance: cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(theme::is_dark(window.appearance()), cx)
             }),
-            // Minimized or suspended by the compositor: stop sampling until shown (AC-004).
-            _observe_visibility: cx.observe_window_visibility(window, |this, visibility, _, cx| {
-                this.host
-                    .read(cx)
-                    .feed()
-                    .set_paused(!visibility.is_visible());
-            }),
+            // Minimized or suspended by the compositor: stop sampling until shown, unless a
+            // pop-out still shows this host (AC-004).
+            _observe_visibility: cx.observe_window_visibility(
+                window,
+                move |this, visibility, _, cx| {
+                    this.host.update(cx, |h, _| {
+                        h.set_window_visible(window_id, Some(visibility.is_visible()))
+                    });
+                },
+            ),
         }
     }
 
@@ -256,6 +272,7 @@ impl Shell {
                 });
                 overview::overview(&host.model, r, self.cursor, on_hover, cx).into_any_element()
             }
+            (Route::Cpu, _) => self.cpu.clone().into_any_element(),
             (Route::Processes, _) => self.processes.clone().into_any_element(),
             (Route::Settings, _) => self.settings.clone().into_any_element(),
             (Route::Ports, _) => self.ports.clone().into_any_element(),
@@ -340,6 +357,7 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &GoOverview, w, cx| this.navigate(Route::Overview, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &GoCpu, w, cx| this.navigate(Route::Cpu, w, cx)))
             .on_action(
                 cx.listener(|this, _: &GoProcesses, w, cx| this.navigate(Route::Processes, w, cx)),
             )
@@ -443,6 +461,7 @@ pub(crate) mod tests {
     fn ctrl_digit_shortcuts_switch_routes(cx: &mut TestAppContext) {
         let (mut cx, shell) = open_shell(cx);
         for route in [
+            Route::Cpu,
             Route::Ports,
             Route::Settings,
             Route::Runs,
@@ -474,6 +493,6 @@ pub(crate) mod tests {
         let (mut cx, shell) = open_shell(cx);
         cx.simulate_keystrokes("tab tab");
         press(&mut cx, "enter");
-        assert_eq!(shell.read_with(&cx, |s, _| s.route), Route::Processes);
+        assert_eq!(shell.read_with(&cx, |s, _| s.route), Route::ALL[1]);
     }
 }

@@ -94,7 +94,7 @@ pub type HoverHandler = Rc<dyn Fn(Option<Duration>, &mut Window, &mut App)>;
 /// Line chart over the `start..=until` time window with y from 0 to `y_max`.
 #[derive(IntoElement)]
 pub struct LineChart {
-    pub id: &'static str,
+    pub id: ElementId,
     pub label: SharedString,
     pub series: Vec<Series>,
     pub window: (Duration, Duration),
