@@ -4,6 +4,7 @@ pub mod header;
 pub mod overview;
 pub mod ports;
 pub mod processes;
+pub mod runs;
 pub mod settings;
 pub mod shell;
 pub mod theme;
