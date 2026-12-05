@@ -38,6 +38,9 @@ pub struct ProcessRow {
     /// 100% per logical processor.
     pub cpu_percent: Reading<f32>,
     pub memory_bytes: Reading<u64>,
+    /// Storage read + write bytes/s (`/proc/<pid>/io` read_bytes/write_bytes). Excludes
+    /// page-cache hits and pipes, unlike broad rchar/wchar I/O.
+    pub disk_io: Reading<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

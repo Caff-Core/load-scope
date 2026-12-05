@@ -110,6 +110,24 @@ pub fn pid_stat(text: &str) -> Option<PidStat> {
     })
 }
 
+/// Storage bytes (read_bytes, write_bytes) from `/proc/<pid>/io`.
+pub fn pid_io(text: &str) -> Option<(u64, u64)> {
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(name)?.trim().parse::<u64>().ok())
+    };
+    Some((field("read_bytes:")?, field("write_bytes:")?))
+}
+
+/// NUL-separated `/proc/<pid>/cmdline` as a display string.
+pub fn cmdline(raw: &[u8]) -> String {
+    raw.split(|&b| b == 0)
+        .filter(|a| !a.is_empty())
+        .map(String::from_utf8_lossy)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Real UID from `/proc/<pid>/status`.
 pub fn status_uid(text: &str) -> Option<u32> {
     text.lines()
@@ -180,6 +198,16 @@ mod tests {
             })
         );
         assert_eq!(pid_stat("garbage"), None);
+    }
+
+    #[test]
+    fn io_and_cmdline() {
+        let io = "rchar: 10\nwchar: 20\nsyscr: 1\nsyscw: 1\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n";
+        assert_eq!(pid_io(io), Some((4096, 8192)));
+        assert_eq!(
+            cmdline(b"uvicorn\0app:main\0--port\08000\0"),
+            "uvicorn app:main --port 8000"
+        );
     }
 
     #[test]
