@@ -11,7 +11,10 @@ use std::{
 };
 
 /// Bump on any incompatible change; readers refuse newer schemas.
-pub const SCHEMA: u32 = 1;
+/// 2: `marker` lines.
+pub const SCHEMA: u32 = 2;
+/// Environment variable naming the file `load-scope mark` appends phase markers to.
+pub const MARKS_ENV: &str = "LOAD_SCOPE_MARKS";
 pub const EXTENSION: &str = "jsonl.zst";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,7 +116,15 @@ pub enum Exit {
 pub enum Line {
     Header(Header),
     Sample(Sample),
+    Marker(Marker),
     End(End),
+}
+
+/// A named phase starting at `t_ms` after command start, from `load-scope mark`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub t_ms: u64,
+    pub name: String,
 }
 
 /// Streams a capture. Each line is flushed, so a crashed recorder leaves a readable prefix.
@@ -133,6 +144,10 @@ impl Writer {
         self.write(&Line::Sample(sample.clone()))
     }
 
+    pub fn marker(&mut self, marker: &Marker) -> io::Result<()> {
+        self.write(&Line::Marker(marker.clone()))
+    }
+
     /// Writes the end line and closes the zstd frame.
     pub fn finish(mut self, end: &End) -> io::Result<()> {
         self.write(&Line::End(end.clone()))?;
@@ -150,6 +165,8 @@ impl Writer {
 pub struct Capture {
     pub header: Header,
     pub samples: Vec<Sample>,
+    /// Phase markers in time order.
+    pub markers: Vec<Marker>,
     /// `None` when the recorder stopped before the command finished (crash, kill, full disk).
     pub end: Option<End>,
 }
@@ -212,11 +229,13 @@ pub fn read(path: &Path) -> Result<Capture, ReadError> {
     let mut capture = Capture {
         header,
         samples: Vec::new(),
+        markers: Vec::new(),
         end: None,
     };
     for (i, text) in lines {
         match serde_json::from_str(text) {
             Ok(Line::Sample(s)) if capture.end.is_none() => capture.samples.push(s),
+            Ok(Line::Marker(m)) if capture.end.is_none() => capture.markers.push(m),
             Ok(Line::End(e)) if capture.end.is_none() => capture.end = Some(e),
             Ok(_) => {
                 return Err(ReadError::Line {
@@ -234,7 +253,13 @@ pub fn read(path: &Path) -> Result<Capture, ReadError> {
             }
         }
     }
+    capture.markers.sort_by_key(|m| m.t_ms);
     Ok(capture)
+}
+
+/// The phase running at `t`: the last marker at or before it.
+pub fn phase_at(markers: &[Marker], t_ms: u64) -> Option<&Marker> {
+    markers.iter().rev().find(|m| m.t_ms <= t_ms)
 }
 
 #[cfg(target_os = "linux")]

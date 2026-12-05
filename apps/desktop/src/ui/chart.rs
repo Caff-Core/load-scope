@@ -104,6 +104,8 @@ pub struct LineChart {
     /// Shared cursor time drawn as a vertical line on every synchronized chart.
     pub cursor: Option<Duration>,
     pub cursor_color: Hsla,
+    /// Vertical phase marks: time, color, and dashed (second series) or solid.
+    pub markers: Vec<(Duration, Hsla, bool)>,
     pub on_hover: HoverHandler,
 }
 
@@ -141,6 +143,7 @@ impl RenderOnce for LineChart {
             grid,
             cursor,
             cursor_color,
+            markers,
             on_hover,
         } = self;
         let (start, until) = window;
@@ -228,8 +231,17 @@ impl RenderOnce for LineChart {
                                 }
                             }
                         }
+                        let span = (until - start).as_secs_f32().max(f32::EPSILON);
+                        for (t, color, dashed) in &markers {
+                            if (start..=until).contains(t) {
+                                let x = o.x + w * ((*t - start).as_secs_f32() / span);
+                                let p = line(point(x, o.y), point(x, o.y + h), 1.0, *dashed);
+                                if let Some(p) = p {
+                                    window_.paint_path(p, color.opacity(0.6));
+                                }
+                            }
+                        }
                         if let Some(t) = cursor.filter(|t| (start..=until).contains(t)) {
-                            let span = (until - start).as_secs_f32().max(f32::EPSILON);
                             let x = o.x + w * ((t - start).as_secs_f32() / span);
                             if let Some(p) = line(point(x, o.y), point(x, o.y + h), 1.0, false) {
                                 window_.paint_path(p, cursor_color);

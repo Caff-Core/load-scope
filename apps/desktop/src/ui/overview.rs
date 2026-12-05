@@ -229,6 +229,7 @@ pub fn overview(
                     grid: theme.border,
                     cursor,
                     cursor_color: theme.foreground,
+                    markers: Vec::new(),
                     on_hover: on_hover.clone(),
                 }),
             )

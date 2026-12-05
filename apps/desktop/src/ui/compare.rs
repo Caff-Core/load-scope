@@ -55,8 +55,11 @@ const METRICS: [Metric; 4] = [
 /// Values of one run at the cursor, or why there are none: workload totals, the busiest
 /// logical processors, and the top processes the recorder observed then.
 pub fn at_text(c: &Capture, t: Duration, max_gap: Duration) -> String {
+    let phase = capture::phase_at(&c.markers, t.as_millis() as u64)
+        .map(|m| format!("[{}] ", m.name))
+        .unwrap_or_default();
     let Some(s) = at(c, t, max_gap) else {
-        return "no sample".into();
+        return format!("{phase}no sample");
     };
     let cpus: Vec<String> = busiest_cpus(s, 3)
         .iter()
@@ -69,7 +72,7 @@ pub fn at_text(c: &Capture, t: Duration, max_gap: Duration) -> String {
         .map(|p| format!("{} ({}) {}", p.name, p.pid, percent(&p.cpu_percent)))
         .collect();
     format!(
-        "CPU {} · memory {} · disk write {} · busiest {} · observed {}",
+        "{phase}CPU {} · memory {} · disk write {} · busiest {} · observed {}",
         percent(&s.workload.cpu_percent),
         fmt_reading(&s.workload.memory_bytes, |v| human_bytes(v as f64)),
         rate(&s.workload.disk_write),
@@ -137,6 +140,25 @@ pub fn compare(
         ),
         None => "Hover a chart to compare both runs at the same moment after start.".into(),
     };
+    let marks: Vec<(Duration, Hsla, bool)> = [(a, theme.chart_1, false), (b, theme.chart_2, true)]
+        .iter()
+        .flat_map(|(c, color, dashed)| {
+            c.markers
+                .iter()
+                .map(move |m| (Duration::from_millis(m.t_ms), *color, *dashed))
+        })
+        .collect();
+    let phases = |c: &Capture| {
+        if c.markers.is_empty() {
+            "no phase markers".to_string()
+        } else {
+            c.markers
+                .iter()
+                .map(|m| format!("{} at {:.1} s", m.name, m.t_ms as f64 / 1000.0))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
     let charts = METRICS.iter().map(|m| {
         let (sa, sb) = (series(a, m.pick), series(b, m.pick));
         let peak = sa
@@ -190,6 +212,7 @@ pub fn compare(
                     grid: theme.border,
                     cursor,
                     cursor_color: theme.foreground,
+                    markers: marks.clone(),
                     on_hover: on_hover.clone(),
                 }),
             )
@@ -212,6 +235,12 @@ pub fn compare(
                     a.header.command.join(" "),
                     b.header.command.join(" ")
                 )),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("Phases · A: {} · B: {}", phases(a), phases(b))),
         )
         .child(div().text_sm().font_family("monospace").child(cursor_text))
         .child(h_flex().flex_wrap().gap_2().children(charts))

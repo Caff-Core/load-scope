@@ -31,6 +31,49 @@ fn exit_code_and_signal_pass_through() {
     assert_eq!(r.exit.code(), 143);
 }
 
+/// A script inside the recording marks phases; the capture keeps them on the command's clock.
+#[test]
+fn phase_markers_from_inside_the_recording() {
+    // The same line `load-scope mark` appends.
+    let mark = |n: &str| format!(r#"printf '%s\t%s\n' "$(date +%s%3N)" '{n}' >> "${MARKS_ENV}""#);
+    let script = format!(
+        "{}; sleep 0.3; {}; sleep 0.2",
+        mark("build"),
+        mark("unit tests")
+    );
+    let o = opts("marks", &["sh", "-c", &script], false);
+    let r = record(&o).unwrap();
+    let c = read(&r.path).unwrap();
+    let names: Vec<&str> = c.markers.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["build", "unit tests"]);
+    assert!(c.markers[0].t_ms < 300, "{:?}", c.markers);
+    assert!(c.markers[1].t_ms >= 300 && c.markers[1].t_ms < c.end.unwrap().elapsed_ms);
+    let leftovers: Vec<_> = fs::read_dir(&o.out_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".marks"))
+        .collect();
+    assert!(leftovers.is_empty(), "marks file removed");
+}
+
+/// nextest runs each test in its own process, so setting the variable here is isolated.
+#[test]
+fn mark_appends_a_clean_line_and_is_a_no_op_outside_a_recording() {
+    let file = out_dir("mark-fn").with_extension("marks");
+    let _ = fs::remove_file(&file);
+    // SAFETY: single-threaded at this point of the test; no other code reads the variable.
+    unsafe { std::env::remove_var(MARKS_ENV) };
+    assert!(!mark("x").unwrap());
+    unsafe { std::env::set_var(MARKS_ENV, &file) };
+    assert!(mark("x").is_err(), "never creates the file");
+    fs::write(&file, "").unwrap();
+    assert!(mark("  unit\ttests\n ").unwrap());
+    let text = fs::read_to_string(&file).unwrap();
+    let (ms, name) = text.trim_end_matches('\n').split_once('\t').unwrap();
+    assert!(ms.parse::<u64>().is_ok());
+    assert_eq!(name, "unit tests");
+}
+
 #[test]
 fn missing_command_is_an_error_not_a_capture() {
     let o = opts("missing", &["load-scope-no-such-command"], false);
