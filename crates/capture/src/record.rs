@@ -47,7 +47,16 @@ fn now_unix_ms() -> u64 {
 
 fn git(cwd: &Path) -> Option<Git> {
     let run = |args: &[&str]| {
+        // Metadata only: never let repository config start programs (fsmonitor, hooks)
+        // or take locks. Filters need config a clone cannot carry.
         Command::new("git")
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .arg("--no-optional-locks")
             .args(args)
             .current_dir(cwd)
             .stderr(Stdio::null())
