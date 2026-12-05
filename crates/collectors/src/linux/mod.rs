@@ -41,7 +41,8 @@ pub struct LinuxSource {
     prev_cpu: Option<(parse::Ticks, Vec<parse::Ticks>)>,
     disk: (Counter, Counter),
     net: (Counter, Counter),
-    prev_proc: HashMap<ProcessId, (u64, Duration)>,
+    /// Per process: CPU ticks, storage I/O bytes when readable, and when they were read.
+    prev_proc: HashMap<ProcessId, (u64, Option<u64>, Duration)>,
     processes: Arc<[ProcessRow]>,
     processes_at: Option<Duration>,
     users: HashMap<u32, Arc<str>>,
@@ -211,14 +212,24 @@ impl LinuxSource {
                 pid,
                 start_ticks: stat.start_ticks,
             };
-            let cpu = match self.prev_proc.get(&id) {
-                Some(&(ticks, t0)) if at > t0 && stat.cpu_ticks >= ticks => Reading::Value(
+            let prev = self.prev_proc.get(&id).copied();
+            let cpu = match prev {
+                Some((ticks, _, t0)) if at > t0 && stat.cpu_ticks >= ticks => Reading::Value(
                     ((stat.cpu_ticks - ticks) as f64 / self.clk_tck / (at - t0).as_secs_f64()
                         * 100.0) as f32,
                 ),
                 _ => Reading::Unavailable,
             };
-            seen.insert(id, (stat.cpu_ticks, at));
+            let io_total = fs::read_to_string(entry.path().join("io"))
+                .map(|t| parse::pid_io(&t).map(|(r, w)| r + w));
+            let disk_io = match (&io_total, prev) {
+                (Err(e), _) if e.kind() == io::ErrorKind::PermissionDenied => Reading::Denied,
+                (Ok(Some(now)), Some((_, Some(then), t0))) if at > t0 && *now >= then => {
+                    Reading::Value((now - then) as f64 / (at - t0).as_secs_f64())
+                }
+                _ => Reading::Unavailable,
+            };
+            seen.insert(id, (stat.cpu_ticks, io_total.ok().flatten(), at));
             let user = match fs::read_to_string(entry.path().join("status")) {
                 Ok(t) => parse::status_uid(&t).map_or(Reading::Unavailable, |uid| {
                     Reading::Value(
@@ -237,6 +248,7 @@ impl LinuxSource {
                 user,
                 cpu_percent: cpu,
                 memory_bytes: Reading::Value(stat.rss_pages * self.page),
+                disk_io,
             });
         }
         self.prev_proc = seen;
@@ -244,6 +256,47 @@ impl LinuxSource {
         self.processes_at = Some(at);
         self.processes.clone()
     }
+}
+
+/// On-demand details for one process, read only after confirming it is still the same process.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcessDetails {
+    pub cwd: Reading<Arc<str>>,
+    pub cmdline: Reading<Arc<str>>,
+}
+
+fn io_reading<T>(e: &io::Error) -> Reading<T> {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => Reading::Denied,
+        io::ErrorKind::NotFound => Reading::Unavailable,
+        _ => Reading::Error(e.to_string().into()),
+    }
+}
+
+/// `None` when `id` no longer names a running process (exited, or its PID was reused).
+pub fn process_details(id: ProcessId) -> Option<ProcessDetails> {
+    let dir = PathBuf::from(format!("/proc/{}", id.pid));
+    let alive = |dir: &Path| {
+        fs::read_to_string(dir.join("stat"))
+            .ok()
+            .and_then(|t| parse::pid_stat(&t))
+            .is_some_and(|s| s.start_ticks == id.start_ticks)
+    };
+    if !alive(&dir) {
+        return None;
+    }
+    let details = ProcessDetails {
+        cwd: fs::read_link(dir.join("cwd")).map_or_else(
+            |e| io_reading(&e),
+            |p| Reading::Value(p.to_string_lossy().into()),
+        ),
+        cmdline: fs::read(dir.join("cmdline")).map_or_else(
+            |e| io_reading(&e),
+            |raw| Reading::Value(parse::cmdline(&raw).into()),
+        ),
+    };
+    // Re-check: the PID could have been reused while we were reading.
+    alive(&dir).then_some(details)
 }
 
 impl Source for LinuxSource {
@@ -298,6 +351,32 @@ mod tests {
             "own CPU measured on second refresh"
         );
         assert!(matches!(second.disk.read, Reading::Value(v) if v >= 0.0));
+    }
+
+    #[test]
+    fn details_for_self_and_stale_identity() {
+        if !Path::new("/proc/self/stat").exists() {
+            return;
+        }
+        let me = std::process::id();
+        let stat = parse::pid_stat(&fs::read_to_string("/proc/self/stat").unwrap()).unwrap();
+        let id = ProcessId {
+            pid: me,
+            start_ticks: stat.start_ticks,
+        };
+        let d = process_details(id).expect("own process");
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(d.cwd, Reading::Value(cwd.to_string_lossy().into()));
+        assert!(matches!(d.cmdline, Reading::Value(ref c) if !c.is_empty()));
+        let stale = ProcessId {
+            pid: me,
+            start_ticks: stat.start_ticks + 1,
+        };
+        assert_eq!(
+            process_details(stale),
+            None,
+            "different start time is a different process"
+        );
     }
 
     #[test]

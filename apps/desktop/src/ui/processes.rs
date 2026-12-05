@@ -55,6 +55,7 @@ impl TableDelegate for ProcessDelegate {
             ProcColumn::User => c.width(px(110.)),
             ProcColumn::Cpu => c.width(px(90.)).descending(),
             ProcColumn::Memory => c.width(px(120.)),
+            ProcColumn::DiskIo => c.width(px(110.)),
         };
         if col.numeric() { c.text_right() } else { c }
     }
@@ -109,6 +110,9 @@ pub struct ProcessesView {
     pub query: ProcessQuery,
     /// Selection is kept by identity, so it follows the process across refreshes and re-sorts.
     pub selected: Option<ProcessId>,
+    /// On-demand details for `selected`: `None` inside means the process is gone.
+    details: Option<(ProcessId, Option<collectors::linux::ProcessDetails>)>,
+    details_task: Option<Task<()>>,
     /// Hidden views skip refresh work; [`Self::set_visible`] catches up on show.
     visible: bool,
     seen_readout: u64,
@@ -137,7 +141,11 @@ impl ProcessesView {
             }),
             cx.subscribe(&table, |this: &mut Self, table, e: &TableEvent, cx| {
                 if let TableEvent::SelectRow(ix) = e {
-                    this.selected = table.read(cx).delegate().row(*ix).map(|r| r.id);
+                    let id = table.read(cx).delegate().row(*ix).map(|r| r.id);
+                    if id != this.selected {
+                        this.selected = id;
+                        this.load_details(cx);
+                    }
                 }
             }),
             cx.subscribe(&filter, |this: &mut Self, input, e: &InputEvent, cx| {
@@ -153,11 +161,63 @@ impl ProcessesView {
             filter,
             query: ProcessQuery::default(),
             selected: None,
+            details: None,
+            details_task: None,
             visible: false,
             seen_readout: 0,
             pending: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn load_details(&mut self, cx: &mut Context<Self>) {
+        self.details = None;
+        let Some(id) = self.selected else {
+            return;
+        };
+        if self.host.read(cx).source != "Live" {
+            return;
+        }
+        self.details_task = Some(cx.spawn(async move |this, cx| {
+            let details = cx
+                .background_spawn(async move { collectors::linux::process_details(id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.selected == Some(id) {
+                    this.details = Some((id, details));
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn details_text(&self, cx: &App) -> Option<String> {
+        let id = self.selected?;
+        if self.host.read(cx).source != "Live" {
+            return Some(format!(
+                "PID {} · details are not available for fixture data",
+                id.pid
+            ));
+        }
+        let text = |r: &monitor_core::Reading<Arc<str>>| match r {
+            monitor_core::Reading::Value(v) => v.to_string(),
+            monitor_core::Reading::Denied => "denied (owned by another user)".into(),
+            monitor_core::Reading::Unavailable => "unavailable".into(),
+            monitor_core::Reading::Stale => "stale".into(),
+            monitor_core::Reading::Error(e) => format!("error: {e}"),
+        };
+        Some(match &self.details {
+            Some((d_id, Some(d))) if *d_id == id => format!(
+                "PID {} · working directory {} · command {}",
+                id.pid,
+                text(&d.cwd),
+                text(&d.cmdline)
+            ),
+            Some((d_id, None)) if *d_id == id => {
+                format!("PID {} has exited or its PID was reused", id.pid)
+            }
+            _ => format!("PID {} · loading details…", id.pid),
+        })
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -233,6 +293,15 @@ impl Render for ProcessesView {
                         .accessibility_label("Processes"),
                 ),
             )
+            .children(self.details_text(cx).map(|t| {
+                div()
+                    .text_sm()
+                    .font_family("monospace")
+                    .p_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(t)
+            }))
     }
 }
 

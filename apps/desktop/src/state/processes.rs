@@ -10,15 +10,17 @@ pub enum ProcColumn {
     User,
     Cpu,
     Memory,
+    DiskIo,
 }
 
 impl ProcColumn {
-    pub const ALL: [ProcColumn; 5] = [
+    pub const ALL: [ProcColumn; 6] = [
         ProcColumn::Pid,
         ProcColumn::Name,
         ProcColumn::User,
         ProcColumn::Cpu,
         ProcColumn::Memory,
+        ProcColumn::DiskIo,
     ];
 
     pub fn title(self) -> &'static str {
@@ -28,11 +30,12 @@ impl ProcColumn {
             ProcColumn::User => "User",
             ProcColumn::Cpu => "CPU %",
             ProcColumn::Memory => "Memory",
+            ProcColumn::DiskIo => "Disk I/O",
         }
     }
 
     pub fn numeric(self) -> bool {
-        matches!(self, ProcColumn::Pid | ProcColumn::Cpu | ProcColumn::Memory)
+        !matches!(self, ProcColumn::Name | ProcColumn::User)
     }
 }
 
@@ -77,6 +80,7 @@ fn key_cmp(a: &ProcessRow, b: &ProcessRow, col: ProcColumn) -> Option<Ordering> 
         },
         ProcColumn::Cpu => opt(a.cpu_percent.value(), b.cpu_percent.value()),
         ProcColumn::Memory => opt(a.memory_bytes.value(), b.memory_bytes.value()),
+        ProcColumn::DiskIo => opt(a.disk_io.value(), b.disk_io.value()),
     }
 }
 
@@ -86,6 +90,7 @@ fn has_key(row: &ProcessRow, col: ProcColumn) -> bool {
         ProcColumn::User => matches!(row.user, Reading::Value(_)),
         ProcColumn::Cpu => row.cpu_percent.value().is_some(),
         ProcColumn::Memory => row.memory_bytes.value().is_some(),
+        ProcColumn::DiskIo => row.disk_io.value().is_some(),
     }
 }
 
@@ -135,6 +140,10 @@ pub fn cell_text(row: &ProcessRow, col: ProcColumn) -> String {
             Reading::Value(v) => format!("{:.1} MiB", *v as f64 / (1024.0 * 1024.0)),
             r => missing(r).into(),
         },
+        ProcColumn::DiskIo => match &row.disk_io {
+            Reading::Value(v) => format!("{:.1} kB/s", v / 1e3),
+            r => missing(r).into(),
+        },
     }
 }
 
@@ -154,6 +163,7 @@ mod tests {
             user,
             cpu_percent: cpu,
             memory_bytes: Reading::Value(pid as u64 * 1024),
+            disk_io: Reading::Unavailable,
         }
     }
 

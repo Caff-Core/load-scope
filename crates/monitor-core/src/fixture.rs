@@ -166,6 +166,15 @@ impl Fixture {
                     memory_bytes: Reading::Value(
                         (1 << 20) + (mix(s ^ i64 ^ 9) % (512 << 20)) + (seq % 64) * 4096,
                     ),
+                    disk_io: if i % 97 == 13 {
+                        Reading::Denied
+                    } else {
+                        Reading::Value(if busy {
+                            2e6 * unit(s, i64, seq ^ 5) as f64
+                        } else {
+                            0.0
+                        })
+                    },
                 }
             })
             .collect();
