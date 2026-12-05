@@ -1,5 +1,6 @@
 //! Window root: header, sidebar navigation, toolbar, route content and status bar.
 
+use crate::admin::Shield;
 use crate::state::{host::Host, navigation::Route};
 use crate::ui::header::{Header, window_action_handlers};
 use crate::ui::ports::{PortsEvent, PortsView};
@@ -10,6 +11,7 @@ use crate::ui::{chart, overview};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use std::rc::Rc;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Selectable as _,
@@ -50,6 +52,9 @@ pub struct Shell {
     pub ports: Entity<PortsView>,
     search: Entity<InputState>,
     search_error: Option<String>,
+    /// polkit's view of administrator authorization; live data only.
+    shield: Option<Shield>,
+    _shield_poll: Option<Task<()>>,
     settings: Entity<SettingsView>,
     _observe_host: Subscription,
     _observe_appearance: Subscription,
@@ -100,6 +105,8 @@ impl Shell {
             ports,
             search,
             search_error: None,
+            shield: None,
+            _shield_poll: fixture.is_none().then(|| Self::poll_shield(cx)),
             _subscriptions: subscriptions,
             settings: cx.new(|_| SettingsView),
             _observe_appearance: cx.observe_window_appearance(window, |_, window, cx| {
@@ -228,6 +235,41 @@ impl Shell {
         }
     }
 
+    /// Reads authorization from polkit every few seconds, off the UI thread. No local timer
+    /// decides whether rights are held: the shield only mirrors what polkit reports.
+    fn poll_shield(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let state = cx.background_spawn(async { crate::admin::shield() }).await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.shield.as_ref() != Some(&state) {
+                        this.shield = Some(state);
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+            }
+        })
+    }
+
+    fn shield_text(&self) -> Option<String> {
+        Some(match self.shield.as_ref()? {
+            Shield::Locked => "Admin: locked".into(),
+            Shield::Authorized { expires: None } => "Admin: authorized".into(),
+            Shield::Authorized { expires: Some(at) } => {
+                let left = at.duration_since(SystemTime::now()).unwrap_or_default();
+                format!(
+                    "Admin: authorized · expires in ~{} min",
+                    left.as_secs().div_ceil(60)
+                )
+            }
+            Shield::Unavailable(_) => "Admin: unavailable".into(),
+        })
+    }
+
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let host = self.host.read(cx);
         let status = format!(
@@ -246,7 +288,20 @@ impl Shell {
             .border_t_1()
             .border_color(cx.theme().border)
             .child(status)
-            .child(concat!("v", env!("CARGO_PKG_VERSION")))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .children(self.shield_text().map(|t| {
+                        let reason = match &self.shield {
+                            Some(Shield::Unavailable(e)) => e.clone(),
+                            _ => "Administrator authorization as reported by polkit".into(),
+                        };
+                        div().id("shield").child(t).tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(reason.clone()).build(w, cx)
+                        })
+                    }))
+                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+            )
     }
 }
 

@@ -37,7 +37,8 @@ pub enum State {
     Idle,
     Confirm(Target, Action),
     Running(Target, Action),
-    Done(String),
+    /// Result text, and the request to retry with administrator rights when it was denied.
+    Done(String, Option<(Target, Action)>),
 }
 
 pub enum ActionEvent {
@@ -74,6 +75,10 @@ pub fn outcome_text(
             )
         }
         Outcome::Denied => format!("{who} belongs to another user; nothing was sent."),
+        Outcome::NotAuthorized => {
+            format!("Administrator authorization was refused or expired; {who} was not touched.")
+        }
+        Outcome::Cancelled => format!("Authorization cancelled; {who} was not touched."),
         Outcome::Unsupported(e) => format!("{} is not supported here: {e}", action.label()),
     };
     if let (Some((_, port, _)), Some(after)) = (&target.port, port) {
@@ -118,24 +123,39 @@ impl ActionPanel {
     }
 
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
-        let State::Confirm(target, action) = self.state.clone() else {
-            return;
-        };
+        if let State::Confirm(target, action) = self.state.clone() {
+            self.run(target, action, false, cx);
+        }
+    }
+
+    /// Retries a denied request through the privileged helper; polkit decides and prompts.
+    pub fn elevate(&mut self, cx: &mut Context<Self>) {
+        if let State::Done(_, Some((target, action))) = self.state.clone() {
+            self.run(target, action, true, cx);
+        }
+    }
+
+    fn run(&mut self, target: Target, action: Action, admin: bool, cx: &mut Context<Self>) {
         self.state = State::Running(target.clone(), action);
         cx.notify();
         self.task = Some(cx.spawn(async move |this, cx| {
             let t = target.clone();
             let text = cx
                 .background_spawn(async move {
-                    let outcome = act(t.id, action, EXIT_WAIT);
+                    let outcome = if admin {
+                        crate::admin::request(t.id, action)
+                    } else {
+                        act(t.id, action, EXIT_WAIT)
+                    };
                     let after = t.port.as_ref().and_then(|(protocol, port, _)| {
                         scan(*protocol).ok().map(|s| port_after(&s, *port, t.id))
                     });
-                    outcome_text(&t, action, &outcome, after.as_ref())
+                    let retry = (outcome == Outcome::Denied).then(|| (t.clone(), action));
+                    (outcome_text(&t, action, &outcome, after.as_ref()), retry)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.state = State::Done(text);
+                this.state = State::Done(text.0, text.1);
                 cx.emit(ActionEvent::Finished);
                 cx.notify();
             });
@@ -182,16 +202,26 @@ impl Render for ActionPanel {
             State::Running(target, action) => {
                 bar.child(format!("{}: {}…", action.label(), target.describe()))
             }
-            State::Done(text) => bar.child(div().flex_1().child(text.clone())).child(
-                Button::new("dismiss-action")
-                    .small()
-                    .ghost()
-                    .label("Dismiss")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state = State::Idle;
-                        cx.notify();
-                    })),
-            ),
+            State::Done(text, retry) => bar
+                .child(div().flex_1().child(text.clone()))
+                .children(retry.as_ref().map(|_| {
+                    Button::new("elevate-action")
+                        .small()
+                        .outline()
+                        .label("Use administrator rights…")
+                        .tooltip("The system asks for authorization before anything is sent")
+                        .on_click(cx.listener(|this, _, _, cx| this.elevate(cx)))
+                }))
+                .child(
+                    Button::new("dismiss-action")
+                        .small()
+                        .ghost()
+                        .label("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state = State::Idle;
+                            cx.notify();
+                        })),
+                ),
         }
     }
 }
@@ -286,7 +316,7 @@ mod tests {
         });
         for _ in 0..5000 {
             cx.run_until_parked();
-            if panel.read_with(&cx, |p, _| matches!(p.state, State::Done(_))) {
+            if panel.read_with(&cx, |p, _| matches!(p.state, State::Done(..))) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -295,10 +325,13 @@ mod tests {
         panel.read_with(&cx, |p, _| {
             assert_eq!(
                 p.state,
-                State::Done(format!(
-                    "End Task: python3 (PID {}) exited. Port {port} is clear.",
-                    child.id()
-                ))
+                State::Done(
+                    format!(
+                        "End Task: python3 (PID {}) exited. Port {port} is clear.",
+                        child.id()
+                    ),
+                    None
+                )
             )
         });
     }

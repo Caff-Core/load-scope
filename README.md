@@ -41,7 +41,9 @@ cargo nextest run --workspace
 cargo build --release && ./target/release/load-scope
 ```
 
-The app currently replays a deterministic fixture. `--fixture=stress` selects 256 logical CPUs and 10,000 processes, `--fixture=<cpus>x<processes>` any size, and `--route=processes` opens on a route. `scripts/measure.py` records memory and CPU for a run; results are in [docs/measurements.md](docs/measurements.md).
+The app reads live data from /proc, /sys and socket diagnostics. `--fixture=default` replays a deterministic fixture instead; `--fixture=stress` selects 256 logical CPUs and 10,000 processes, `--fixture=<cpus>x<processes>` any size, and `--route=processes` opens on a route. `scripts/measure.py` records memory and CPU for a run; results are in [docs/measurements.md](docs/measurements.md).
+
+Ending processes of other users goes through an optional privileged helper that asks polkit before every action; the desktop itself never runs privileged. To try it, `cargo build --release` and run `pkexec "$PWD/scripts/install-helper.sh"` (`--remove` undoes it). See [native checks](docs/native-checks.md).
 
 UI dependencies are pinned together: `gpui-kit =0.12.0`, which hard-pins its Zed GPUI snapshot `gpui-pre =0.3.15`. Upgrade them as a pair and check `cargo tree -i gpui-pre` resolves a single version.
 

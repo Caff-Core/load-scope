@@ -178,6 +178,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "admin-helper"
+version = "0.2.5"
+dependencies = [
+ "async-channel",
+ "monitor-core",
+ "process-control",
+ "zbus 6.6.0",
+]
+
+[[package]]
 name = "aes"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1082,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "collectors"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "monitor-core",
@@ -4129,7 +4139,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "load-scope"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "collectors",
  "gpui-kit",
@@ -4139,6 +4149,7 @@ dependencies = [
  "process-control",
  "serde",
  "serde_json",
+ "zbus 6.6.0",
 ]
 
 [[package]]
@@ -4373,7 +4384,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "proptest",
 ]
@@ -5286,7 +5297,7 @@ dependencies = [
 
 [[package]]
 name = "persistence"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -5630,7 +5641,7 @@ dependencies = [
 
 [[package]]
 name = "process-control"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "collectors",
  "monitor-core",
@@ -7231,7 +7242,9 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -8918,6 +8931,8 @@ dependencies = [
  "serde",
  "serde_repr",
  "socket2",
+ "tokio",
+ "tracing",
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
@@ -9209,6 +9224,7 @@ dependencies = [
  "futures-io",
  "rustix",
  "socket2",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
