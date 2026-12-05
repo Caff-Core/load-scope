@@ -62,6 +62,13 @@ fn polling_measures_a_busy_child_and_marks_partial_coverage() {
             .any(|s| s.workload.cpu_percent.value().is_some_and(|v| v > 10.0)),
         "workload CPU seen while busy"
     );
+    // The busy shell is observed as a top contributor with measured CPU.
+    assert!(c.samples.iter().any(|s| {
+        s.top
+            .first()
+            .is_some_and(|t| t.name == "sh" && t.cpu_percent.value().is_some_and(|v| v > 10.0))
+    }));
+    assert!(c.samples.iter().all(|s| s.top.len() <= 5));
 }
 
 /// cgroup coverage where `systemd-run --user --scope` works; otherwise the fallback is used
@@ -84,6 +91,12 @@ fn cgroup_scope_or_reported_fallback() {
             c.samples
                 .iter()
                 .any(|s| s.workload.processes.value().is_some())
+        );
+        assert!(
+            c.samples
+                .iter()
+                .any(|s| s.top.iter().any(|t| t.name.starts_with("python"))),
+            "cgroup members are observed as contributors"
         );
     } else {
         eprintln!("skipped cgroup assertions: systemd-run --user --scope unavailable");

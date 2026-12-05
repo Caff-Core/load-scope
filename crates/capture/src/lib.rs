@@ -62,6 +62,20 @@ pub struct Sample {
     pub net_read: Reading<f64>,
     pub net_write: Reading<f64>,
     pub workload: Workload,
+    /// Busiest workload processes observed at this sample, highest CPU first. Short-lived
+    /// workers appear only if a sample saw them. Absent in older captures.
+    #[serde(default)]
+    pub top: Vec<Contributor>,
+}
+
+/// One observed workload process. An observation, not a full attribution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Contributor {
+    pub pid: u32,
+    pub name: String,
+    /// Since the previous sample; unavailable for a process first seen now.
+    pub cpu_percent: Reading<f32>,
+    pub memory_bytes: u64,
 }
 
 /// The recorded command and everything it started, as far as [`Coverage`] allows.
