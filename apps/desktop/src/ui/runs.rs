@@ -1,8 +1,14 @@
 //! Runs route (AC-007): recorded runs from `load-scope record`, newest first.
 
+use crate::ui::chart::HoverHandler;
 use capture::{Capture, Coverage, Exit};
-use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, button::Button,
+    button::ButtonVariants as _, h_flex, v_flex,
+};
 use gpui_kit::*;
+use std::rc::Rc;
+use std::time::Duration;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -97,6 +103,10 @@ pub struct RunsView {
     dir: Option<PathBuf>,
     pub runs: Option<Result<Vec<Run>, String>>,
     loading: Option<Task<()>>,
+    /// Indices into `runs`, at most two, in selection order.
+    pub selected: Vec<usize>,
+    pub comparing: bool,
+    cursor: Option<Duration>,
 }
 
 impl RunsView {
@@ -105,7 +115,46 @@ impl RunsView {
             dir,
             runs: None,
             loading: None,
+            selected: Vec::new(),
+            comparing: false,
+            cursor: None,
         }
+    }
+
+    /// Selects up to two readable runs; a third replaces the earliest selection.
+    pub fn toggle(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some(pos) = self.selected.iter().position(|&s| s == i) {
+            self.selected.remove(pos);
+        } else {
+            self.selected.push(i);
+            if self.selected.len() > 2 {
+                self.selected.remove(0);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The selected runs as (older, newer).
+    pub fn pair(&self) -> Option<(&Capture, &Capture)> {
+        let runs = self.runs.as_ref()?.as_ref().ok()?;
+        let [x, y] = self.selected[..] else {
+            return None;
+        };
+        let (x, y) = (
+            runs.get(x)?.capture.as_ref().ok()?,
+            runs.get(y)?.capture.as_ref().ok()?,
+        );
+        Some(if x.header.started_unix_ms <= y.header.started_unix_ms {
+            (x, y)
+        } else {
+            (y, x)
+        })
+    }
+
+    pub fn set_comparing(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.comparing = on && self.pair().is_some();
+        self.cursor = None;
+        cx.notify();
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -118,6 +167,9 @@ impl RunsView {
             let runs = cx.background_spawn(async move { load(&dir) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.runs = Some(runs);
+                // Indices refer to the old list.
+                this.selected.clear();
+                this.comparing = false;
                 cx.notify();
             });
         }));
@@ -130,6 +182,40 @@ impl Render for RunsView {
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
+        if self.comparing
+            && let Some((a, b)) = self.pair()
+        {
+            let view = cx.entity().downgrade();
+            let on_hover: HoverHandler = Rc::new(move |t, _, cx| {
+                let _ = view.update(cx, |v, cx| {
+                    if v.cursor != t {
+                        v.cursor = t;
+                        cx.notify();
+                    }
+                });
+            });
+            let panel = crate::ui::compare::compare(a, b, self.cursor, on_hover, cx);
+            return v_flex()
+                .size_full()
+                .gap_3()
+                .child(
+                    h_flex().child(
+                        Button::new("back-to-runs")
+                            .outline()
+                            .label("Back to runs")
+                            .on_click(cx.listener(|this, _, _, cx| this.set_comparing(false, cx))),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("compare")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(panel),
+                );
+        }
+        let selected = self.selected.clone();
         let body = match &self.runs {
             None => v_flex().child("Loading runs…"),
             Some(Err(e)) => v_flex().child(div().text_color(theme.danger).child(e.clone())),
@@ -141,7 +227,15 @@ impl Render for RunsView {
                         .child("Record one with: load-scope record -- <command>"),
                 )
             }
-            Some(Ok(runs)) => v_flex().children(runs.iter().map(|run| {
+            Some(Ok(runs)) => v_flex().children(runs.iter().enumerate().map(|(i, run)| {
+                let is_selected = selected.contains(&i);
+                let select = Button::new(("select-run", i))
+                    .xsmall()
+                    .outline()
+                    .label(if is_selected { "Selected" } else { "Select" })
+                    .selected(is_selected)
+                    .disabled(run.capture.is_err())
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)));
                 let (title, detail, problem) = match &run.capture {
                     Ok(c) => {
                         let (detail, problem) = describe(c, now_ms);
@@ -149,10 +243,8 @@ impl Render for RunsView {
                     }
                     Err(e) => (run.file.clone(), String::new(), Some(e.clone())),
                 };
-                v_flex()
+                let row = v_flex()
                     .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
                     .child(div().font_family("monospace").text_sm().child(title))
                     .child(
                         div()
@@ -160,19 +252,35 @@ impl Render for RunsView {
                             .text_color(theme.muted_foreground)
                             .child(detail),
                     )
-                    .children(problem.map(|p| div().text_xs().text_color(theme.danger).child(p)))
+                    .children(problem.map(|p| div().text_xs().text_color(theme.danger).child(p)));
+                h_flex()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(select)
+                    .child(row)
             })),
         };
         v_flex()
             .size_full()
             .gap_3()
             .child(
-                h_flex().gap_2().child(
-                    Button::new("rescan-runs")
-                        .outline()
-                        .label("Rescan")
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                ),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("compare-runs")
+                            .primary()
+                            .label("Compare selected")
+                            .tooltip("Select two runs to compare them from command start")
+                            .disabled(selected.len() != 2)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_comparing(true, cx))),
+                    )
+                    .child(
+                        Button::new("rescan-runs")
+                            .outline()
+                            .label("Rescan")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
             )
             .child(
                 div()
@@ -186,7 +294,7 @@ impl Render for RunsView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{RunsView, age, describe, duration};
     use crate::ui::shell::tests::open_shell;
     use capture::{Coverage, End, Exit, Git, Header, Host, Writer};
@@ -233,6 +341,67 @@ mod tests {
         if let Some(e) = end_ {
             w.finish(&e).unwrap();
         }
+    }
+
+    fn settle(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<RunsView>) {
+        for _ in 0..5000 {
+            cx.run_until_parked();
+            if view.read_with(cx, |v, _| v.runs.is_some()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("runs never loaded");
+    }
+
+    /// Pick two runs, compare them (older is A), draw the panel, and go back.
+    #[gpui::test]
+    fn select_two_runs_and_compare(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("load-scope-cmp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write(&dir, 1_000, "cargo test", Some(end(10_000, Exit::Code(0))));
+        write(&dir, 2_000, "cargo test", Some(end(12_000, Exit::Code(0))));
+        write(&dir, 3_000, "cargo build", None);
+        fs::write(
+            dir.join(format!("4000-bad.{}", capture::EXTENSION)),
+            b"junk",
+        )
+        .unwrap();
+
+        let (mut cx, shell) = open_shell(cx);
+        let view = cx.new(|_| RunsView::new(Some(dir.clone())));
+        // Show this view in the window so drawing renders the compare panel.
+        shell.update(&mut cx, |s, _| {
+            s.runs = view.clone();
+            s.route = crate::state::navigation::Route::Runs;
+        });
+        view.update(&mut cx, |v, cx| v.refresh(cx));
+        settle(&mut cx, &view);
+        view.update(&mut cx, |v, cx| {
+            v.set_comparing(true, cx);
+            assert!(!v.comparing, "nothing selected yet");
+            // Newest first: 0 bad, 1 incomplete build, 2 and 3 the two test runs.
+            v.toggle(1, cx);
+            v.toggle(2, cx);
+            v.toggle(3, cx);
+            assert_eq!(v.selected, [2, 3], "a third selection replaces the first");
+            let (a, b) = v.pair().unwrap();
+            assert_eq!(
+                (a.header.started_unix_ms, b.header.started_unix_ms),
+                (1_000, 2_000)
+            );
+            v.set_comparing(true, cx);
+            assert!(v.comparing);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        view.update(&mut cx, |v, cx| v.set_comparing(false, cx));
+        view.update(&mut cx, |v, cx| v.refresh(cx));
+        view.update(&mut cx, |v, _| v.runs = None);
+        settle(&mut cx, &view);
+        view.read_with(&cx, |v, _| assert!(v.selected.is_empty() && !v.comparing));
     }
 
     #[test]
