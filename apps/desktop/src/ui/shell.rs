@@ -1,7 +1,11 @@
 //! Window root: header, sidebar navigation, toolbar, route content and status bar.
 
 use crate::state::{host::Host, navigation::Route};
+use crate::ui::chart;
 use crate::ui::header::{Header, window_action_handlers};
+use std::time::Duration;
+
+const CHART_SPAN_SECS: u64 = 60;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Selectable as _,
     button::{Button, ButtonVariants as _},
@@ -110,20 +114,57 @@ impl Shell {
     fn content(&self, cx: &mut Context<Self>) -> AnyElement {
         let host = self.host.read(cx);
         match (self.route, &host.model.readout) {
-            (Route::Overview, Some(r)) => v_flex()
-                .gap_1()
-                .font_family("monospace")
-                .child(format!(
-                    "CPU {} of {} logical processors",
-                    percent(&r.cpu_total),
-                    r.logical_cpus
-                ))
-                .child(match r.busiest {
-                    Some((i, v)) => format!("Busiest: CPU {i} at {v:.1}%"),
-                    None => "Busiest: unavailable".into(),
-                })
-                .child(format!("{} processes", r.processes.len()))
-                .into_any_element(),
+            (Route::Overview, Some(r)) => {
+                let model = &host.model;
+                let until = model.graph_until.unwrap_or_default();
+                let samples = model
+                    .cpu_history
+                    .iter()
+                    .map(|(t, v)| (*t, v.value()))
+                    .collect();
+                let busiest = match r.busiest {
+                    Some((i, v)) => format!("busiest CPU {i} at {v:.1}%"),
+                    None => "busiest unavailable".into(),
+                };
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .font_family("monospace")
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("CPU"))
+                            .child(percent(&r.cpu_total))
+                            .child(format!("{} logical processors", r.logical_cpus))
+                            .child(busiest)
+                            .child(format!("{} processes", r.processes.len())),
+                    )
+                    .child(
+                        div()
+                            .h(px(180.))
+                            .w_full()
+                            .p_1()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .rounded(cx.theme().radius)
+                            .child(chart::percent_chart(
+                                "cpu-chart",
+                                format!(
+                                    "CPU usage, last {CHART_SPAN_SECS} seconds, now {}",
+                                    percent(&r.cpu_total)
+                                )
+                                .into(),
+                                samples,
+                                (
+                                    until.saturating_sub(Duration::from_secs(CHART_SPAN_SECS)),
+                                    until,
+                                ),
+                                model.cadence.sample * 5 / 2,
+                                cx.theme().chart_1,
+                                cx.theme().border,
+                            )),
+                    )
+                    .into_any_element()
+            }
             (Route::Overview, None) => div().child("Waiting for first sample…").into_any_element(),
             (route, _) => div().child(route.label()).into_any_element(),
         }
