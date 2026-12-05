@@ -30,12 +30,43 @@ fn is_abs_path(s: &str) -> bool {
     s.starts_with('/') && s.len() > 1
 }
 
-/// Replaces absolute-path tokens in free text, e.g. marker names.
+/// A path may start after these, e.g. `--config=/x`, `file:/x`, `"/x"`, `(/x`.
+fn path_may_start_after(c: char) -> bool {
+    c.is_whitespace() || "=:,;'\"([{".contains(c)
+}
+
+fn path_ends_at(c: char) -> bool {
+    c.is_whitespace() || "'\",;)]}".contains(c)
+}
+
+/// Replaces every absolute path in free text with `<path>`, wherever it starts.
+/// `verify` uses the same rule, so whatever this misses the check also refuses.
 pub fn scrub_paths(text: &str) -> String {
-    text.split(' ')
-        .map(|w| if is_abs_path(w) { "<path>" } else { w })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(text.len());
+    let mut prev = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let starts = c == '/'
+            && prev.is_none_or(path_may_start_after)
+            && text[i + 1..]
+                .chars()
+                .next()
+                .is_some_and(|n| !path_ends_at(n));
+        if starts {
+            out.push_str("<path>");
+            while chars.next_if(|&(_, n)| !path_ends_at(n)).is_some() {}
+            prev = Some('>');
+        } else {
+            out.push(c);
+            prev = Some(c);
+        }
+    }
+    out
+}
+
+/// Whether `text` holds an absolute path by the rule `scrub_paths` removes.
+pub fn has_abs_path(text: &str) -> bool {
+    scrub_paths(text) != text
 }
 
 impl Redactor {
@@ -99,19 +130,22 @@ impl Redactor {
         for m in &mut out.markers {
             m.name = scrub_paths(&m.name);
         }
+        for t in out.samples.iter_mut().flat_map(|s| &mut s.top) {
+            t.name = scrub_paths(&t.name);
+        }
         out
     }
 }
 
-/// Problems that make `text` unsafe to share: any secret it still contains, and any JSON
-/// string value that is an absolute path.
+/// Problems that make `text` unsafe to share: any secret it still contains, and any absolute
+/// path anywhere in it (same rule as `scrub_paths`).
 pub fn verify(text: &str, secrets: &[String]) -> Vec<String> {
     let mut problems: Vec<String> = secrets
         .iter()
         .filter(|s| s.len() >= 4 && text.contains(s.as_str()))
         .map(|s| format!("contains an original value ({} characters)", s.len()))
         .collect();
-    if text.contains("\"/") {
+    if has_abs_path(text) {
         problems.push("contains an absolute path".into());
     }
     problems
@@ -255,12 +289,43 @@ mod tests {
         assert_eq!(verify(r#"{"cwd":"project-1"}"#, &secrets).len(), 0);
         assert_eq!(verify(r#"{"x":"hunter2-password"}"#, &secrets).len(), 1);
         assert_eq!(verify(r#"{"cwd":"/home/dev"}"#, &[]).len(), 1);
+        // Paths inside a value are caught too, not only at its start.
+        assert_eq!(verify(r#"{"m":"load file:/home/dev/x"}"#, &[]).len(), 1);
+        assert_eq!(verify(r#"{"a":"--config=/etc/x"}"#, &[]).len(), 1);
+        // Ordinary slashes are not paths.
+        assert_eq!(verify("rate kB/s, kworker/0:1, a / b", &[]).len(), 0);
+    }
+
+    #[test]
+    fn paths_are_scrubbed_wherever_they_start() {
+        assert_eq!(scrub_paths("--config=/home/dev/x.toml"), "--config=<path>");
+        assert_eq!(
+            scrub_paths("load file:/home/dev/d.csv now"),
+            "load file:<path> now"
+        );
+        assert_eq!(
+            scrub_paths("open(/tmp/x) '/srv/y'"),
+            "open(<path>) '<path>'"
+        );
+        assert_eq!(scrub_paths("/usr/bin/sh"), "<path>");
+        assert_eq!(scrub_paths("kB/s a / b x//y"), "kB/s a / b x//y");
     }
 
     #[test]
     fn keeping_arguments_still_removes_paths() {
         let mut r = Redactor::new(Redaction { keep_args: true });
-        let c = r.redact(&capture(&["test", "/home/dev/x.toml"], "/w"));
-        assert_eq!(c.header.command, ["cargo", "test", "<path>"]);
+        let c = r.redact(&capture(
+            &[
+                "test",
+                "/home/dev/x.toml",
+                "--manifest-path=/home/dev/Cargo.toml",
+            ],
+            "/w",
+        ));
+        assert_eq!(
+            c.header.command,
+            ["cargo", "test", "<path>", "--manifest-path=<path>"]
+        );
+        assert!(verify(&lines(&c), &r.secrets).is_empty());
     }
 }
