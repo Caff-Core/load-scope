@@ -213,6 +213,41 @@ mod tests {
         assert_eq!(pids(&r, &arrange(&r, &q("  "))), [10, 20, 30, 40]);
     }
 
+    /// AC-004: search keystroke to committed order over 10,000 processes, p95 under 50 ms.
+    /// Enforced in release builds; debug builds only report.
+    #[test]
+    fn stress_search_latency_p95() {
+        use monitor_core::fixture::{Fixture, FixtureSpec};
+        let snap = Fixture::new(FixtureSpec::STRESS).snapshot(0, std::time::Duration::ZERO);
+        let typed = [
+            "c", "ca", "car", "carg", "cargo", "cargo-1", "d", "de", "dev", "1", "12", "123", "ru",
+            "rus", "rust", "node", "x",
+        ];
+        let mut times: Vec<std::time::Duration> = Vec::new();
+        for sort in ProcColumn::ALL {
+            for filter in typed {
+                let q = ProcessQuery {
+                    filter: filter.into(),
+                    sort,
+                    descending: true,
+                };
+                let t = std::time::Instant::now();
+                std::hint::black_box(arrange(&snap.processes, &q));
+                times.push(t.elapsed());
+            }
+        }
+        times.sort();
+        let p95 = times[times.len() * 95 / 100];
+        println!(
+            "stress search arrange p95 {p95:?} max {:?} over {} queries",
+            times.last().unwrap(),
+            times.len()
+        );
+        if !cfg!(debug_assertions) {
+            assert!(p95 < std::time::Duration::from_millis(50), "p95 {p95:?}");
+        }
+    }
+
     #[test]
     fn missing_values_are_named_not_zero() {
         let r = rows();

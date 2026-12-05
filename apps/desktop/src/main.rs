@@ -4,8 +4,39 @@ mod ui;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
+/// `--fixture=<default|stress|CPUSxPROCS>` selects the replay scenario.
+fn fixture_from_args() -> monitor_core::fixture::FixtureSpec {
+    let arg = std::env::args().find_map(|a| a.strip_prefix("--fixture=").map(str::to_owned));
+    match arg.map(|a| a.parse()) {
+        None => Default::default(),
+        Some(Ok(spec)) => spec,
+        Some(Err(e)) => {
+            eprintln!("load-scope: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// `--route=<overview|processes|ports|settings>` opens on a route (used for measurements).
+fn route_from_args() -> state::navigation::Route {
+    use state::navigation::Route;
+    let arg = std::env::args().find_map(|a| a.strip_prefix("--route=").map(str::to_lowercase));
+    match arg {
+        None => Route::default(),
+        Some(name) => Route::ALL
+            .into_iter()
+            .find(|r| r.label().eq_ignore_ascii_case(&name))
+            .unwrap_or_else(|| {
+                eprintln!("load-scope: unknown route {name:?}");
+                std::process::exit(2);
+            }),
+    }
+}
+
 fn main() {
-    application().with_assets(assets::Assets).run(|cx| {
+    let fixture = fixture_from_args();
+    let route = route_from_args();
+    application().with_assets(assets::Assets).run(move |cx| {
         init(cx);
         ui::shell::bind_keys(cx);
         cx.set_global(ui::theme::Appearance::load());
@@ -22,7 +53,11 @@ fn main() {
             ..TitleBar::window_options()
         };
         open_window(options, cx, |window, cx| {
-            cx.new(|cx| ui::shell::Shell::new(window, cx))
+            cx.new(|cx| {
+                let mut shell = ui::shell::Shell::new(fixture, window, cx);
+                shell.navigate(route, cx);
+                shell
+            })
         })
         .expect("open main window");
         cx.activate(true);

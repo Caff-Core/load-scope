@@ -60,10 +60,10 @@ pub fn percent(r: &Reading<f32>) -> String {
 }
 
 impl Shell {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(fixture: FixtureSpec, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let host = cx.new(|cx| Host::fixture(FixtureSpec::DEFAULT, Cadence::default(), cx));
+        let host = cx.new(|cx| Host::fixture(fixture, Cadence::default(), cx));
         let processes = cx.new(|cx| ProcessesView::new(host.clone(), window, cx));
         Self {
             header: cx.new(|_| Header::new("load-scope")),
@@ -79,7 +79,7 @@ impl Shell {
         }
     }
 
-    fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+    pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         if self.route != route {
             self.route = route;
             self.processes
@@ -250,6 +250,7 @@ pub(crate) mod tests {
         AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
         VisualTestContext,
     };
+    use monitor_core::fixture::FixtureSpec;
 
     pub(crate) fn open_shell(cx: &mut TestAppContext) -> (VisualTestContext, Entity<Shell>) {
         // The shell runs a real sampler thread, whose wake-ups the deterministic scheduler must tolerate.
@@ -262,7 +263,7 @@ pub(crate) mod tests {
         let mut shell = None;
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |window, cx| {
-                let view = cx.new(|cx| Shell::new(window, cx));
+                let view = cx.new(|cx| Shell::new(FixtureSpec::DEFAULT, window, cx));
                 shell = Some(view.clone());
                 cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
             })

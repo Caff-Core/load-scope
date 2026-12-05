@@ -17,10 +17,10 @@ Start with 500 ms core sampling and graph cadence, 1 s labels and process refres
 
 | Acceptance | Test and evidence | Status |
 |---|---|---|
-| AC-001 | TEST-001 · Native window smoke on Wayland/X11 where available. Buttons, native state, dragging, resizing, keyboard and pop-out teardown. | Not run |
-| AC-002 | TEST-002 · Theme switch, restart, invalid import and visual contrast checks under all four presets. | Not run |
+| AC-001 | TEST-001 · Native window smoke on Wayland/X11 where available. Buttons, native state, dragging, resizing, keyboard and pop-out teardown. | Partial: keyboard order and action routing automated; native checklist in [native checks](../docs/native-checks.md) not run. |
+| AC-002 | TEST-002 · Theme switch, restart, invalid import and visual contrast checks under all four presets. | Automated: switching, settings round trip, invalid import and contrast minimums pass. Visual check in a real session not run. |
 | AC-003 | TEST-003 · TCP and UDP fixtures on IPv4/IPv6 using disposable listeners. Verify validation, multiple owners and partial visibility. | Not run |
-| AC-004 | TEST-004 · Release profiling, deterministic heavy fixture and one-hour soak. Record timings and resource measurements. Unit-test rate math and reset gaps. | Not run |
+| AC-004 | TEST-004 · Release profiling, deterministic heavy fixture and one-hour soak. Record timings and resource measurements. Unit-test rate math and reset gaps. | Partial: heavy replay memory and search p95 pass; Overview memory over the proposed budget; soak and minimized CPU not run. See [measurements](../docs/measurements.md). |
 | AC-005 | TEST-005 · Find and terminate a disposable listener, then rebind. Test stale identities, multiple results and a respawning listener. | Not run |
 | AC-006 | TEST-006 · Mock authorization boundary and opt-in native polkit test. Verify denial, cancellation, expiry between confirmation and execution, and unchanged target on rejection. | Not run |
 | AC-007 | TEST-007 · Parallel build fixture with exited workers, phase markers and changed stage timings. Redact token and path fixtures, then import and reproduce totals. | Not run |
