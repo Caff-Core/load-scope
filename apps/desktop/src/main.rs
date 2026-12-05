@@ -55,7 +55,7 @@ fn main() {
         open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let mut shell = ui::shell::Shell::new(fixture, window, cx);
-                shell.navigate(route, cx);
+                shell.navigate(route, window, cx);
                 shell
             })
         })

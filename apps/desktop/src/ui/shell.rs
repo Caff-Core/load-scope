@@ -2,10 +2,12 @@
 
 use crate::state::{host::Host, navigation::Route};
 use crate::ui::header::{Header, window_action_handlers};
+use crate::ui::ports::{PortsEvent, PortsView};
 use crate::ui::processes::ProcessesView;
 use crate::ui::settings::SettingsView;
 use crate::ui::theme;
 use crate::ui::{chart, overview};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -45,9 +47,13 @@ pub struct Shell {
     /// Shared chart cursor: the time under the pointer on any Overview chart.
     pub cursor: Option<Duration>,
     pub processes: Entity<ProcessesView>,
+    pub ports: Entity<PortsView>,
+    search: Entity<InputState>,
+    search_error: Option<String>,
     settings: Entity<SettingsView>,
     _observe_host: Subscription,
     _observe_appearance: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
@@ -60,6 +66,29 @@ impl Shell {
             None => Host::live(Cadence::default(), cx),
         });
         let processes = cx.new(|cx| ProcessesView::new(host.clone(), window, cx));
+        let ports = cx.new(|cx| PortsView::new(window, cx));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search processes or port:8000"));
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &ports,
+                window,
+                |this: &mut Self, _, e: &PortsEvent, window, cx| {
+                    let PortsEvent::ShowProcess(id) = e;
+                    this.navigate(Route::Processes, window, cx);
+                    this.processes.update(cx, |p, cx| p.select(*id, cx));
+                },
+            ),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this: &mut Self, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::PressEnter { .. } => this.global_search(window, cx),
+                    InputEvent::Change => this.search_error = None,
+                    _ => {}
+                },
+            ),
+        ];
         Self {
             header: cx.new(|_| Header::new("load-scope")),
             focus,
@@ -68,6 +97,10 @@ impl Shell {
             _observe_host: cx.observe(&host, |_, _, cx| cx.notify()),
             host,
             processes,
+            ports,
+            search,
+            search_error: None,
+            _subscriptions: subscriptions,
             settings: cx.new(|_| SettingsView),
             _observe_appearance: cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(theme::is_dark(window.appearance()), cx)
@@ -75,12 +108,48 @@ impl Shell {
         }
     }
 
-    pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+    pub fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         if self.route != route {
             self.route = route;
             self.processes
                 .update(cx, |p, cx| p.set_visible(route == Route::Processes, cx));
             cx.notify();
+        }
+        if route != Route::Ports {
+            // Focus may sit in a field of the route just hidden; keep shortcuts working.
+            self.focus.focus(window, cx);
+        } else {
+            // The Ports route focuses its own field and scans on first visit.
+            self.ports.update(cx, |p, cx| {
+                p.focus(window, cx);
+                if p.result.is_none() {
+                    p.refresh(cx);
+                }
+            });
+        }
+    }
+
+    /// Global search: `port:8000` opens Port Finder; other text filters processes.
+    fn global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if text.starts_with("port:") {
+            match collectors::ports::parse_port_query(&text) {
+                Ok(port) => {
+                    self.navigate(Route::Ports, window, cx);
+                    self.ports.update(cx, |p, cx| p.search(port, window, cx));
+                }
+                Err(e) => {
+                    self.search_error = Some(e);
+                    cx.notify();
+                }
+            }
+        } else {
+            self.navigate(Route::Processes, window, cx);
+            self.processes
+                .update(cx, |p, cx| p.set_filter(&text, window, cx));
         }
     }
 
@@ -103,21 +172,37 @@ impl Shell {
                     .label(route.label())
                     .tooltip(format!("{} ({})", route.label(), route.shortcut()))
                     .selected(self.route == route)
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(route, cx)))
+                    .on_click(cx.listener(move |this, _, w, cx| this.navigate(route, w, cx)))
             }))
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .h(px(40.))
+            .h(px(44.))
             .px_4()
+            .gap_3()
             .flex_shrink_0()
+            .justify_between()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.route.label()),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .children(
+                        self.search_error
+                            .clone()
+                            .map(|e| div().text_sm().text_color(cx.theme().danger).child(e)),
+                    )
+                    .child(
+                        div()
+                            .w(px(280.))
+                            .child(Input::new(&self.search).cleanable(true)),
+                    ),
             )
     }
 
@@ -138,8 +223,8 @@ impl Shell {
             }
             (Route::Processes, _) => self.processes.clone().into_any_element(),
             (Route::Settings, _) => self.settings.clone().into_any_element(),
+            (Route::Ports, _) => self.ports.clone().into_any_element(),
             (Route::Overview, None) => div().child("Waiting for first sample…").into_any_element(),
-            (route, _) => div().child(route.label()).into_any_element(),
         }
     }
 
@@ -169,14 +254,14 @@ impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window_action_handlers(div().track_focus(&self.focus))
             .on_action(
-                cx.listener(|this, _: &GoOverview, _, cx| this.navigate(Route::Overview, cx)),
+                cx.listener(|this, _: &GoOverview, w, cx| this.navigate(Route::Overview, w, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &GoProcesses, _, cx| this.navigate(Route::Processes, cx)),
+                cx.listener(|this, _: &GoProcesses, w, cx| this.navigate(Route::Processes, w, cx)),
             )
-            .on_action(cx.listener(|this, _: &GoPorts, _, cx| this.navigate(Route::Ports, cx)))
+            .on_action(cx.listener(|this, _: &GoPorts, w, cx| this.navigate(Route::Ports, w, cx)))
             .on_action(
-                cx.listener(|this, _: &GoSettings, _, cx| this.navigate(Route::Settings, cx)),
+                cx.listener(|this, _: &GoSettings, w, cx| this.navigate(Route::Settings, w, cx)),
             )
             .size_full()
             .flex()
@@ -255,6 +340,19 @@ pub(crate) mod tests {
             cx.simulate_keystrokes(route.shortcut());
             assert_eq!(shell.read_with(&cx, |s, _| s.route), route);
         }
+    }
+
+    #[gpui::test]
+    fn global_port_search_opens_port_finder(cx: &mut TestAppContext) {
+        let (mut cx, shell) = open_shell(cx);
+        let search = shell.read_with(&cx, |s, _| s.search.clone());
+        cx.update(|window, cx| search.update(cx, |s, cx| s.focus(window, cx)));
+        cx.simulate_input("port:8123");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(shell.read_with(&cx, |s, _| s.route), Route::Ports);
+        let ports = shell.read_with(&cx, |s, _| s.ports.clone());
+        assert_eq!(ports.read_with(&cx, |p, _| p.port), Some(8123));
     }
 
     #[gpui::test]
