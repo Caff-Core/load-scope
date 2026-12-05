@@ -1,21 +1,21 @@
 //! Window root: header, sidebar navigation, toolbar, route content and status bar.
 
 use crate::state::{host::Host, navigation::Route};
-use crate::ui::chart;
 use crate::ui::header::{Header, window_action_handlers};
 use crate::ui::processes::ProcessesView;
 use crate::ui::settings::SettingsView;
 use crate::ui::theme;
+use crate::ui::{chart, overview};
+use std::rc::Rc;
 use std::time::Duration;
 
-const CHART_SPAN_SECS: u64 = 60;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Selectable as _,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
 use gpui_kit::*;
-use monitor_core::{Cadence, Reading, fixture::FixtureSpec};
+use monitor_core::{Cadence, fixture::FixtureSpec};
 
 actions!(shell, [GoOverview, GoProcesses, GoPorts, GoSettings]);
 
@@ -42,37 +42,12 @@ pub struct Shell {
     focus: FocusHandle,
     pub route: Route,
     pub host: Entity<Host>,
+    /// Shared chart cursor: the time under the pointer on any Overview chart.
+    pub cursor: Option<Duration>,
     pub processes: Entity<ProcessesView>,
     settings: Entity<SettingsView>,
     _observe_host: Subscription,
     _observe_appearance: Subscription,
-}
-
-/// Formats a reading, naming the reason when it is missing.
-pub fn fmt_reading<T: Copy>(r: &Reading<T>, f: impl Fn(T) -> String) -> String {
-    match r {
-        Reading::Value(v) => f(*v),
-        Reading::Unavailable => "unavailable".into(),
-        Reading::Denied => "denied".into(),
-        Reading::Stale => "stale".into(),
-        Reading::Error(e) => format!("error: {e}"),
-    }
-}
-
-pub fn percent(r: &Reading<f32>) -> String {
-    fmt_reading(r, |v| format!("{v:.1}%"))
-}
-
-pub fn bytes(r: &Reading<u64>) -> String {
-    fmt_reading(r, |v| format!("{:.1} GiB", v as f64 / (1u64 << 30) as f64))
-}
-
-pub fn rate(r: &Reading<f64>) -> String {
-    fmt_reading(r, |v| match v {
-        v if v >= 1e9 => format!("{:.2} GB/s", v / 1e9),
-        v if v >= 1e6 => format!("{:.1} MB/s", v / 1e6),
-        v => format!("{:.0} kB/s", v / 1e3),
-    })
 }
 
 impl Shell {
@@ -89,6 +64,7 @@ impl Shell {
             header: cx.new(|_| Header::new("load-scope")),
             focus,
             route: Route::default(),
+            cursor: None,
             _observe_host: cx.observe(&host, |_, _, cx| cx.notify()),
             host,
             processes,
@@ -149,84 +125,16 @@ impl Shell {
         let host = self.host.read(cx);
         match (self.route, &host.model.readout) {
             (Route::Overview, Some(r)) => {
-                let model = &host.model;
-                let until = model.graph_until.unwrap_or_default();
-                let samples = model
-                    .cpu_history
-                    .iter()
-                    .map(|(t, v)| (*t, v.value()))
-                    .collect();
-                let busiest = match r.busiest {
-                    Some((i, v)) => format!("busiest CPU {i} at {v:.1}%"),
-                    None => "busiest unavailable".into(),
-                };
-                v_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .font_family("monospace")
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("CPU"))
-                            .child(percent(&r.cpu_total))
-                            .child(format!("{} logical processors", r.logical_cpus))
-                            .child(busiest)
-                            .child(format!("{} processes", r.processes.len())),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .font_family("monospace")
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Memory"))
-                            .child(format!(
-                                "{} used of {}",
-                                bytes(&r.memory.used),
-                                bytes(&r.memory.total)
-                            ))
-                            .child(format!("cached {}", bytes(&r.memory.cached)))
-                            .child(format!(
-                                "swap {} of {}",
-                                bytes(&r.memory.swap_used),
-                                bytes(&r.memory.swap_total)
-                            ))
-                            .child(format!("pressure {}", percent(&r.memory.pressure))),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .font_family("monospace")
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Disk"))
-                            .child(format!("read {}", rate(&r.disk.read)))
-                            .child(format!("write {}", rate(&r.disk.write)))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Network"))
-                            .child(format!("down {}", rate(&r.network.read)))
-                            .child(format!("up {}", rate(&r.network.write))),
-                    )
-                    .child(
-                        div()
-                            .h(px(180.))
-                            .w_full()
-                            .p_1()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .rounded(cx.theme().radius)
-                            .child(chart::percent_chart(
-                                "cpu-chart",
-                                format!(
-                                    "CPU usage, last {CHART_SPAN_SECS} seconds, now {}",
-                                    percent(&r.cpu_total)
-                                )
-                                .into(),
-                                samples,
-                                (
-                                    until.saturating_sub(Duration::from_secs(CHART_SPAN_SECS)),
-                                    until,
-                                ),
-                                model.cadence.sample * 5 / 2,
-                                cx.theme().chart_1,
-                                cx.theme().border,
-                            )),
-                    )
-                    .into_any_element()
+                let shell = cx.entity().downgrade();
+                let on_hover: chart::HoverHandler = Rc::new(move |t, _, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        if shell.cursor != t {
+                            shell.cursor = t;
+                            cx.notify();
+                        }
+                    });
+                });
+                overview::overview(&host.model, r, self.cursor, on_hover, cx).into_any_element()
             }
             (Route::Processes, _) => self.processes.clone().into_any_element(),
             (Route::Settings, _) => self.settings.clone().into_any_element(),

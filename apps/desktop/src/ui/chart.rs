@@ -1,7 +1,7 @@
 //! Time-series line chart drawn on a canvas: gaps stay visible and downsampling keeps peaks.
 
 use gpui_kit::*;
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 /// A drawable run of `(x, y)` points: x in 0..=1 across the time window, y as given.
 pub type Run = Vec<(f32, f32)>;
@@ -82,69 +82,170 @@ pub fn plot_runs(
     runs
 }
 
-/// A 0–100% line chart over the `start..=until` time window.
-pub fn percent_chart(
-    id: &'static str,
-    label: SharedString,
-    samples: Vec<(Duration, Option<f32>)>,
+pub struct Series {
+    pub samples: Vec<(Duration, Option<f32>)>,
+    pub color: Hsla,
+    /// Second series in a chart is dashed so color is never the only cue.
+    pub dashed: bool,
+}
+
+pub type HoverHandler = Rc<dyn Fn(Option<Duration>, &mut Window, &mut App)>;
+
+/// Line chart over the `start..=until` time window with y from 0 to `y_max`.
+#[derive(IntoElement)]
+pub struct LineChart {
+    pub id: &'static str,
+    pub label: SharedString,
+    pub series: Vec<Series>,
+    pub window: (Duration, Duration),
+    pub max_gap: Duration,
+    pub y_max: f32,
+    pub grid: Hsla,
+    /// Shared cursor time drawn as a vertical line on every synchronized chart.
+    pub cursor: Option<Duration>,
+    pub cursor_color: Hsla,
+    pub on_hover: HoverHandler,
+}
+
+/// Time under horizontal position `x` within `bounds`, for a chart spanning `window`.
+pub fn time_at(
+    x: Pixels,
+    bounds: Bounds<Pixels>,
     (start, until): (Duration, Duration),
-    max_gap: Duration,
-    stroke: Hsla,
-    grid: Hsla,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .role(Role::Image)
-        .aria_label(label)
-        .size_full()
-        .child(
-            canvas(
-                move |bounds, _, _| {
-                    let columns = f32::from(bounds.size.width).max(1.0) as usize;
-                    plot_runs(samples, start, until, columns, max_gap)
-                },
-                move |bounds, runs, window, _| {
-                    let o = bounds.origin;
-                    let (w, h) = (bounds.size.width, bounds.size.height);
-                    for frac in [0.0, 0.5, 1.0] {
-                        let y = o.y + h * frac;
-                        let mut g = PathBuilder::stroke(px(1.)).dash_array(&[px(3.), px(3.)]);
-                        g.move_to(point(o.x, y));
-                        g.line_to(point(o.x + w, y));
-                        if let Ok(p) = g.build() {
-                            window.paint_path(p, grid);
+) -> Duration {
+    let w = f32::from(bounds.size.width).max(1.0);
+    let frac = (f32::from(x - bounds.origin.x) / w).clamp(0.0, 1.0);
+    start + (until - start).mul_f32(frac)
+}
+
+/// A round axis maximum at or above `peak`, never below `floor`.
+pub fn nice_max(peak: f32, floor: f32) -> f32 {
+    let v = peak.max(floor);
+    let mag = 10f32.powf(v.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * mag)
+        .find(|&m| m >= v)
+        .unwrap_or(10.0 * mag)
+}
+
+impl RenderOnce for LineChart {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            label,
+            series,
+            window,
+            max_gap,
+            y_max,
+            grid,
+            cursor,
+            cursor_color,
+            on_hover,
+        } = self;
+        let (start, until) = window;
+        let bounds_cell: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+        let (cell_move, hover_move, hover_leave) =
+            (bounds_cell.clone(), on_hover.clone(), on_hover);
+        div()
+            .id(id)
+            .role(Role::Image)
+            .aria_label(label)
+            .size_full()
+            .on_mouse_move(move |e: &MouseMoveEvent, window_, cx| {
+                if let Some(b) = cell_move.get()
+                    && b.contains(&e.position)
+                {
+                    hover_move(Some(time_at(e.position.x, b, window)), window_, cx);
+                }
+            })
+            .on_hover(move |hovered, window_, cx| {
+                if !*hovered {
+                    hover_leave(None, window_, cx);
+                }
+            })
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        bounds_cell.set(Some(bounds));
+                        let columns = f32::from(bounds.size.width).max(1.0) as usize;
+                        series
+                            .into_iter()
+                            .map(|s| {
+                                (
+                                    plot_runs(s.samples, start, until, columns, max_gap),
+                                    s.color,
+                                    s.dashed,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                    move |bounds, plotted, window_, _| {
+                        let o = bounds.origin;
+                        let (w, h) = (bounds.size.width, bounds.size.height);
+                        let line =
+                            |from: Point<Pixels>, to: Point<Pixels>, width: f32, dash: bool| {
+                                let mut b = PathBuilder::stroke(px(width));
+                                if dash {
+                                    b = b.dash_array(&[px(4.), px(3.)]);
+                                }
+                                b.move_to(from);
+                                b.line_to(to);
+                                b.build().ok()
+                            };
+                        for frac in [0.0, 0.5, 1.0] {
+                            let y = o.y + h * frac;
+                            if let Some(p) = line(point(o.x, y), point(o.x + w, y), 1.0, true) {
+                                window_.paint_path(p, grid);
+                            }
                         }
-                    }
-                    for run in runs {
-                        let mut b = PathBuilder::stroke(px(1.5));
-                        let to_px = |(x, y): (f32, f32)| {
-                            point(o.x + w * x, o.y + h * (1.0 - y.clamp(0.0, 100.0) / 100.0))
-                        };
-                        let mut pts = run.into_iter().map(to_px);
-                        let Some(first) = pts.next() else { continue };
-                        b.move_to(first);
-                        let mut drew = false;
-                        for p in pts {
-                            b.line_to(p);
-                            drew = true;
+                        for (runs, color, dashed) in plotted {
+                            for run in runs {
+                                let mut b = PathBuilder::stroke(px(1.5));
+                                if dashed {
+                                    b = b.dash_array(&[px(5.), px(3.)]);
+                                }
+                                let to_px = |(x, y): (f32, f32)| {
+                                    point(
+                                        o.x + w * x,
+                                        o.y + h * (1.0 - (y / y_max).clamp(0.0, 1.0)),
+                                    )
+                                };
+                                let mut pts = run.into_iter().map(to_px);
+                                let Some(first) = pts.next() else { continue };
+                                b.move_to(first);
+                                let mut drew = false;
+                                for p in pts {
+                                    b.line_to(p);
+                                    drew = true;
+                                }
+                                if !drew {
+                                    // A lone sample between gaps still needs a visible mark.
+                                    b.line_to(point(first.x + px(1.5), first.y));
+                                }
+                                if let Ok(p) = b.build() {
+                                    window_.paint_path(p, color);
+                                }
+                            }
                         }
-                        if !drew {
-                            // A lone sample between gaps still needs a visible mark.
-                            b.line_to(point(first.x + px(1.5), first.y));
+                        if let Some(t) = cursor.filter(|t| (start..=until).contains(t)) {
+                            let span = (until - start).as_secs_f32().max(f32::EPSILON);
+                            let x = o.x + w * ((t - start).as_secs_f32() / span);
+                            if let Some(p) = line(point(x, o.y), point(x, o.y + h), 1.0, false) {
+                                window_.paint_path(p, cursor_color);
+                            }
                         }
-                        if let Ok(p) = b.build() {
-                            window.paint_path(p, stroke);
-                        }
-                    }
-                },
+                    },
+                )
+                .size_full(),
             )
-            .size_full(),
-        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::plot_runs;
+    use super::{nice_max, plot_runs, time_at};
+    use gpui::{Bounds, point, px, size};
     use std::time::Duration;
 
     fn ms(v: u64) -> Duration {
@@ -182,6 +283,27 @@ mod tests {
             "spike lost: {:?}",
             runs[0]
         );
+    }
+
+    #[test]
+    fn cursor_time_maps_position_into_window() {
+        let b = Bounds::new(point(px(100.), px(0.)), size(px(200.), px(50.)));
+        let w = (ms(10_000), ms(70_000));
+        assert_eq!(time_at(px(100.), b, w), ms(10_000));
+        assert_eq!(time_at(px(200.), b, w), ms(40_000));
+        assert_eq!(
+            time_at(px(999.), b, w),
+            ms(70_000),
+            "clamped to the right edge"
+        );
+    }
+
+    #[test]
+    fn axis_max_is_round_and_floored() {
+        assert_eq!(nice_max(0.0, 1e3), 1e3);
+        assert_eq!(nice_max(3.2e6, 1e3), 5e6);
+        assert_eq!(nice_max(7e6, 1e3), 1e7);
+        assert_eq!(nice_max(1e6, 1e3), 1e6);
     }
 
     #[test]

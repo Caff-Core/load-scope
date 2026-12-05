@@ -39,6 +39,53 @@ impl Readout {
     }
 }
 
+/// One history sample: the values the Overview charts plot, on a shared time axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Point {
+    pub at: Duration,
+    pub cpu: Reading<f32>,
+    /// Used memory as % of total.
+    pub memory: Reading<f32>,
+    pub pressure: Reading<f32>,
+    pub disk: IoSample,
+    pub network: IoSample,
+}
+
+impl Point {
+    fn of(s: &HostSnapshot) -> Self {
+        let memory = match (&s.memory.used, &s.memory.total) {
+            (Reading::Value(u), Reading::Value(t)) if *t > 0 => {
+                Reading::Value(*u as f32 / *t as f32 * 100.0)
+            }
+            (Reading::Value(_), other) | (other, _) => match other {
+                Reading::Denied => Reading::Denied,
+                Reading::Stale => Reading::Stale,
+                Reading::Error(e) => Reading::Error(e.clone()),
+                _ => Reading::Unavailable,
+            },
+        };
+        Self {
+            at: s.at,
+            cpu: s.cpu.total_percent.clone(),
+            memory,
+            pressure: s.memory.pressure.clone(),
+            disk: s.disk.clone(),
+            network: s.network.clone(),
+        }
+    }
+}
+
+/// The sample nearest to `t`, if one lies within `max_gap` of it.
+pub fn nearest(history: &VecDeque<Point>, t: Duration, max_gap: Duration) -> Option<&Point> {
+    let i = history.partition_point(|p| p.at < t);
+    [i.checked_sub(1), Some(i)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| history.get(i))
+        .min_by_key(|p| p.at.abs_diff(t))
+        .filter(|p| p.at.abs_diff(t) <= max_gap)
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Changed {
     pub graph: bool,
@@ -51,8 +98,8 @@ pub struct HostModel {
     pub cadence: Cadence,
     graph_clock: Ticker,
     label_clock: Ticker,
-    /// Aggregate CPU history, bounded to [`HISTORY_SAMPLES`].
-    pub cpu_history: VecDeque<(Duration, Reading<f32>)>,
+    /// Chart history, bounded to [`HISTORY_SAMPLES`].
+    pub history: VecDeque<Point>,
     /// Charts draw history up to this time; it advances on the graph clock only.
     pub graph_until: Option<Duration>,
     pub readout: Option<Readout>,
@@ -67,7 +114,7 @@ impl HostModel {
             cadence,
             graph_clock: Ticker::new(cadence.graph),
             label_clock: Ticker::new(cadence.label),
-            cpu_history: VecDeque::with_capacity(HISTORY_SAMPLES),
+            history: VecDeque::with_capacity(HISTORY_SAMPLES),
             graph_until: None,
             readout: None,
             samples: 0,
@@ -78,11 +125,10 @@ impl HostModel {
 
     pub fn ingest(&mut self, snap: HostSnapshot) -> Changed {
         self.samples += 1;
-        if self.cpu_history.len() == HISTORY_SAMPLES {
-            self.cpu_history.pop_front();
+        if self.history.len() == HISTORY_SAMPLES {
+            self.history.pop_front();
         }
-        self.cpu_history
-            .push_back((snap.at, snap.cpu.total_percent.clone()));
+        self.history.push_back(Point::of(&snap));
         let graph = self.graph_clock.due(snap.at);
         if graph {
             self.graph_until = Some(snap.at);
@@ -191,14 +237,32 @@ mod tests {
         assert_eq!((m.samples, m.graph_frames, m.readout_updates), (12, 6, 3));
         // The chart cutoff only advances on graph ticks, never past the newest sample.
         assert_eq!(m.graph_until, Some(Duration::from_millis(2500)));
-        assert_eq!(m.cpu_history.back().unwrap().0, Duration::from_millis(2750));
+        assert_eq!(m.history.back().unwrap().at, Duration::from_millis(2750));
     }
 
     #[test]
     fn history_is_bounded() {
         let m = run(Cadence::default(), 500, 500 * (HISTORY_SAMPLES as u64 + 50));
-        assert_eq!(m.cpu_history.len(), HISTORY_SAMPLES);
+        assert_eq!(m.history.len(), HISTORY_SAMPLES);
         assert_eq!(m.samples, HISTORY_SAMPLES as u64 + 50);
+    }
+
+    #[test]
+    fn nearest_sample_respects_gaps() {
+        let m = run(Cadence::default(), 500, 3000);
+        let ms = Duration::from_millis;
+        assert_eq!(
+            nearest(&m.history, ms(1200), ms(1250)).unwrap().at,
+            ms(1000)
+        );
+        assert_eq!(
+            nearest(&m.history, ms(1300), ms(1250)).unwrap().at,
+            ms(1500)
+        );
+        assert!(
+            nearest(&m.history, ms(9000), ms(1250)).is_none(),
+            "past the end is a gap"
+        );
     }
 
     #[gpui::test]
