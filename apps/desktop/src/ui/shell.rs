@@ -5,6 +5,7 @@ use crate::state::{host::Host, navigation::Route};
 use crate::ui::header::{Header, window_action_handlers};
 use crate::ui::ports::{PortsEvent, PortsView};
 use crate::ui::processes::ProcessesView;
+use crate::ui::runs::RunsView;
 use crate::ui::settings::SettingsView;
 use crate::ui::theme;
 use crate::ui::{chart, overview};
@@ -21,13 +22,17 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use monitor_core::{Cadence, fixture::FixtureSpec};
 
-actions!(shell, [GoOverview, GoProcesses, GoPorts, GoSettings]);
+actions!(
+    shell,
+    [GoOverview, GoProcesses, GoPorts, GoRuns, GoSettings]
+);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(Route::Overview.shortcut(), GoOverview, None),
         KeyBinding::new(Route::Processes.shortcut(), GoProcesses, None),
         KeyBinding::new(Route::Ports.shortcut(), GoPorts, None),
+        KeyBinding::new(Route::Runs.shortcut(), GoRuns, None),
         KeyBinding::new(Route::Settings.shortcut(), GoSettings, None),
     ]);
 }
@@ -37,6 +42,7 @@ fn icon(route: Route) -> IconName {
         Route::Overview => IconName::LayoutDashboard,
         Route::Processes => IconName::SquareTerminal,
         Route::Ports => IconName::Network,
+        Route::Runs => IconName::Play,
         Route::Settings => IconName::Settings,
     }
 }
@@ -50,6 +56,7 @@ pub struct Shell {
     pub cursor: Option<Duration>,
     pub processes: Entity<ProcessesView>,
     pub ports: Entity<PortsView>,
+    pub runs: Entity<RunsView>,
     search: Entity<InputState>,
     search_error: Option<String>,
     /// polkit's view of administrator authorization; live data only.
@@ -76,6 +83,7 @@ impl Shell {
             .set_process_details(Route::default() == Route::Processes);
         let processes = cx.new(|cx| ProcessesView::new(host.clone(), window, cx));
         let ports = cx.new(|cx| PortsView::new(window, cx));
+        let runs = cx.new(|_| RunsView::new(persistence::data_dir().map(|d| d.join("runs"))));
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search processes or port:8000"));
         let subscriptions = vec![
@@ -107,6 +115,7 @@ impl Shell {
             host,
             processes,
             ports,
+            runs,
             search,
             search_error: None,
             shield: None,
@@ -136,6 +145,10 @@ impl Shell {
                 .feed()
                 .set_process_details(route == Route::Processes);
             cx.notify();
+        }
+        if route == Route::Runs {
+            // Recordings come from another process; reread on every visit.
+            self.runs.update(cx, |r, cx| r.refresh(cx));
         }
         if route != Route::Ports {
             // Focus may sit in a field of the route just hidden; keep shortcuts working.
@@ -246,6 +259,7 @@ impl Shell {
             (Route::Processes, _) => self.processes.clone().into_any_element(),
             (Route::Settings, _) => self.settings.clone().into_any_element(),
             (Route::Ports, _) => self.ports.clone().into_any_element(),
+            (Route::Runs, _) => self.runs.clone().into_any_element(),
             (Route::Overview, None) => div().child("Waiting for first sample…").into_any_element(),
         }
     }
@@ -330,6 +344,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &GoProcesses, w, cx| this.navigate(Route::Processes, w, cx)),
             )
             .on_action(cx.listener(|this, _: &GoPorts, w, cx| this.navigate(Route::Ports, w, cx)))
+            .on_action(cx.listener(|this, _: &GoRuns, w, cx| this.navigate(Route::Runs, w, cx)))
             .on_action(
                 cx.listener(|this, _: &GoSettings, w, cx| this.navigate(Route::Settings, w, cx)),
             )
@@ -430,6 +445,7 @@ pub(crate) mod tests {
         for route in [
             Route::Ports,
             Route::Settings,
+            Route::Runs,
             Route::Processes,
             Route::Overview,
         ] {
