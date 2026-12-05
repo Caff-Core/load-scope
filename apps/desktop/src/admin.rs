@@ -84,6 +84,9 @@ pub fn shield() -> Shield {
 
 /// Non-interactive check (flags 0): never prompts.
 fn check(action_id: &str) -> Shield {
+    if cfg!(not(target_os = "linux")) {
+        return Shield::Unavailable(LINUX_ONLY.into());
+    }
     let Some(start) = std::fs::read_to_string("/proc/self/stat")
         .ok()
         .and_then(|t| collectors::linux::parse::pid_stat(&t))

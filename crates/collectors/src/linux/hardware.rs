@@ -329,7 +329,8 @@ impl HardwareReader {
     }
 }
 
-#[cfg(test)]
+// sysfs fixture paths contain ':' (invalid on Windows); the reader runs on Linux only.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
