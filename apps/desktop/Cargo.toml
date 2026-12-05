@@ -11,6 +11,7 @@ repository.workspace = true
 gpui-kit.workspace = true
 monitor-core = { path = "../../crates/monitor-core" }
 collectors = { path = "../../crates/collectors" }
+capture = { path = "../../crates/capture" }
 persistence = { path = "../../crates/persistence" }
 process-control = { path = "../../crates/process-control" }
 zbus = "6.6"

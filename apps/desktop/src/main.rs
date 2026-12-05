@@ -34,7 +34,48 @@ fn route_from_args() -> state::navigation::Route {
     }
 }
 
+/// `load-scope record [--] <command> [args…]`: headless; exits with the command's code (AC-007).
+fn record(args: &[String]) -> ! {
+    let command = match args.first().map(String::as_str) {
+        Some("--") => &args[1..],
+        _ => args,
+    };
+    if command.is_empty() {
+        eprintln!("usage: load-scope record [--] <command> [args…]");
+        std::process::exit(2);
+    }
+    let Some(out_dir) = persistence::data_dir().map(|d| d.join("runs")) else {
+        eprintln!("load-scope: no data directory (set XDG_DATA_HOME or HOME)");
+        std::process::exit(2);
+    };
+    let opts = capture::record::Options {
+        command: command.to_vec(),
+        cwd: std::env::current_dir().unwrap_or_else(|_| ".".into()),
+        out_dir,
+        sample: monitor_core::Cadence::default().sample,
+        cgroup: true,
+    };
+    match capture::record::record(&opts) {
+        Ok(r) => {
+            let coverage = match r.coverage {
+                capture::Coverage::Cgroup => "cgroup",
+                capture::Coverage::Polling => "polling, partial",
+            };
+            eprintln!("load-scope: recorded {} ({coverage})", r.path.display());
+            std::process::exit(r.exit.code());
+        }
+        Err(e) => {
+            eprintln!("load-scope: cannot record {:?}: {e}", command[0]);
+            std::process::exit(127);
+        }
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("record") {
+        record(&args[1..]);
+    }
     let fixture = fixture_from_args();
     let route = route_from_args();
     application().with_assets(assets::Assets).run(move |cx| {
