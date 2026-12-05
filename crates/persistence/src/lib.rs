@@ -11,6 +11,11 @@ pub fn config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("load-scope"))
 }
 
+/// `$XDG_DATA_HOME/load-scope` (or the platform equivalent): recorded runs live here.
+pub fn data_dir() -> Option<PathBuf> {
+    dirs::data_dir().map(|d| d.join("load-scope"))
+}
+
 #[derive(Debug)]
 pub enum LoadError {
     Io(io::Error),

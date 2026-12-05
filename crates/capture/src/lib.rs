@@ -223,5 +223,7 @@ pub fn read(path: &Path) -> Result<Capture, ReadError> {
     Ok(capture)
 }
 
+#[cfg(target_os = "linux")]
+pub mod record;
 #[cfg(test)]
 mod tests;
