@@ -1,0 +1,284 @@
+//! Processes route: live filter over a virtualized, sortable table.
+
+use crate::state::{
+    host::Host,
+    processes::{ProcColumn, ProcessQuery, arrange, cell_text},
+};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{Input, InputEvent, InputState},
+    table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState},
+    v_flex,
+};
+use gpui_kit::{prelude::FluentBuilder as _, *};
+use monitor_core::{ProcessId, ProcessRow};
+use std::sync::Arc;
+
+pub struct ProcessDelegate {
+    rows: Arc<[ProcessRow]>,
+    /// Display order: indices into `rows`.
+    order: Arc<[u32]>,
+    view: WeakEntity<ProcessesView>,
+}
+
+impl ProcessDelegate {
+    fn row(&self, row_ix: usize) -> Option<&ProcessRow> {
+        self.order.get(row_ix).map(|&i| &self.rows[i as usize])
+    }
+
+    #[cfg(test)]
+    pub fn rows_count_for_test(&self) -> usize {
+        self.order.len()
+    }
+
+    #[cfg(test)]
+    pub fn id_at(&self, row_ix: usize) -> Option<ProcessId> {
+        self.row(row_ix).map(|r| r.id)
+    }
+}
+
+impl TableDelegate for ProcessDelegate {
+    fn columns_count(&self, _: &App) -> usize {
+        ProcColumn::ALL.len()
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.order.len()
+    }
+
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        let col = ProcColumn::ALL[col_ix];
+        let c = Column::new(col.title(), col.title()).sortable();
+        let c = match col {
+            ProcColumn::Pid => c.width(px(80.)),
+            ProcColumn::Name => c.width(px(260.)),
+            ProcColumn::User => c.width(px(110.)),
+            ProcColumn::Cpu => c.width(px(90.)).descending(),
+            ProcColumn::Memory => c.width(px(120.)),
+        };
+        if col.numeric() { c.text_right() } else { c }
+    }
+
+    fn perform_sort(
+        &mut self,
+        col_ix: usize,
+        sort: ColumnSort,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        let col = ProcColumn::ALL[col_ix];
+        let _ = self.view.update(cx, |view, cx| {
+            match sort {
+                ColumnSort::Default => view.query.sort = ProcessQuery::default().sort,
+                ColumnSort::Ascending | ColumnSort::Descending => view.query.sort = col,
+            }
+            view.query.descending = !matches!(sort, ColumnSort::Ascending);
+            view.refresh(cx);
+        });
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let col = ProcColumn::ALL[col_ix];
+        let text = self
+            .row(row_ix)
+            .map(|r| cell_text(r, col))
+            .unwrap_or_default();
+        div()
+            .when(col.numeric(), |d| {
+                d.w_full().text_right().font_family("monospace")
+            })
+            .child(text)
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
+        self.row(row_ix)
+            .map(|r| cell_text(r, ProcColumn::ALL[col_ix]).into())
+    }
+}
+
+pub struct ProcessesView {
+    host: Entity<Host>,
+    pub table: Entity<TableState<ProcessDelegate>>,
+    filter: Entity<InputState>,
+    pub query: ProcessQuery,
+    /// Selection is kept by identity, so it follows the process across refreshes and re-sorts.
+    pub selected: Option<ProcessId>,
+    /// Hidden views skip refresh work; [`Self::set_visible`] catches up on show.
+    visible: bool,
+    seen_readout: u64,
+    /// Latest background arrange; replacing it cancels the previous one.
+    pending: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ProcessesView {
+    pub fn new(host: Entity<Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let delegate = ProcessDelegate {
+            rows: Arc::from([]),
+            order: Arc::from([]),
+            view: cx.weak_entity(),
+        };
+        let table = cx.new(|cx| TableState::new(delegate, window, cx).col_movable(false));
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name, user or PID"));
+        let subscriptions = vec![
+            cx.observe(&host, |this: &mut Self, host, cx| {
+                let updates = host.read(cx).model.readout_updates;
+                if updates != this.seen_readout {
+                    this.seen_readout = updates;
+                    this.refresh(cx);
+                }
+            }),
+            cx.subscribe(&table, |this: &mut Self, table, e: &TableEvent, cx| {
+                if let TableEvent::SelectRow(ix) = e {
+                    this.selected = table.read(cx).delegate().row(*ix).map(|r| r.id);
+                }
+            }),
+            cx.subscribe(&filter, |this: &mut Self, input, e: &InputEvent, cx| {
+                if let InputEvent::Change = e {
+                    this.query.filter = input.read(cx).value().to_string();
+                    this.refresh(cx);
+                }
+            }),
+        ];
+        Self {
+            host,
+            table,
+            filter,
+            query: ProcessQuery::default(),
+            selected: None,
+            visible: false,
+            seen_readout: 0,
+            pending: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.visible = visible;
+        if visible {
+            self.refresh(cx);
+        }
+    }
+
+    /// Re-filters and re-sorts the latest process list off the UI thread.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        let Some(rows) = self
+            .host
+            .read(cx)
+            .model
+            .readout
+            .as_ref()
+            .map(|r| r.processes.clone())
+        else {
+            return;
+        };
+        let query = self.query.clone();
+        self.pending = Some(cx.spawn(async move |this, cx| {
+            let order = cx
+                .background_spawn({
+                    let rows = rows.clone();
+                    async move { arrange(&rows, &query) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.apply(rows, order.into(), cx));
+        }));
+    }
+
+    fn apply(&mut self, rows: Arc<[ProcessRow]>, order: Arc<[u32]>, cx: &mut Context<Self>) {
+        let selected_ix = self
+            .selected
+            .and_then(|id| order.iter().position(|&i| rows[i as usize].id == id));
+        self.table.update(cx, |table, cx| {
+            let d = table.delegate_mut();
+            d.rows = rows;
+            d.order = order;
+            match selected_ix {
+                Some(ix) => table.set_selected_row(ix, cx),
+                None => table.clear_selection(cx),
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+}
+
+impl Render for ProcessesView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.table.read(cx).delegate().order.len();
+        let total = self.table.read(cx).delegate().rows.len();
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(Input::new(&self.filter).cleanable(true))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{shown} of {total} processes")),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    DataTable::new(&self.table)
+                        .stripe(true)
+                        .accessibility_label("Processes"),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::state::processes::ProcColumn;
+    use crate::ui::shell::tests::open_shell;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn settle(cx: &mut VisualTestContext, until: impl Fn(&mut VisualTestContext) -> bool) {
+        for _ in 0..2000 {
+            cx.run_until_parked();
+            if until(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("condition not reached");
+    }
+
+    #[gpui::test]
+    fn selection_follows_process_identity_across_resort(cx: &mut TestAppContext) {
+        let (mut cx, shell) = open_shell(cx);
+        cx.simulate_keystrokes("ctrl-2");
+        let view = shell.read_with(&cx, |s, _| s.processes.clone());
+        let table = view.read_with(&cx, |v, _| v.table.clone());
+        settle(&mut cx, |cx| {
+            table.read_with(cx, |t, _| t.delegate().rows_count_for_test() > 0)
+        });
+
+        table.update(&mut cx, |t, cx| t.set_selected_row(5, cx));
+        cx.run_until_parked();
+        let picked = view
+            .read_with(&cx, |v, _| v.selected)
+            .expect("selection recorded");
+
+        view.update(&mut cx, |v, cx| {
+            v.query.sort = ProcColumn::Pid;
+            v.query.descending = true;
+            v.refresh(cx);
+        });
+        settle(&mut cx, |cx| {
+            table.read_with(cx, |t, _| {
+                t.selected_row().and_then(|ix| t.delegate().id_at(ix)) == Some(picked)
+                    && t.selected_row() != Some(5)
+            })
+        });
+    }
+}
