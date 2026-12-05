@@ -7,17 +7,19 @@ pub enum Route {
     Cpu,
     Processes,
     Ports,
+    Hardware,
     Runs,
     Settings,
 }
 
 impl Route {
     /// Sidebar order; index + 1 is the Ctrl+<n> shortcut.
-    pub const ALL: [Route; 6] = [
+    pub const ALL: [Route; 7] = [
         Route::Overview,
         Route::Cpu,
         Route::Processes,
         Route::Ports,
+        Route::Hardware,
         Route::Runs,
         Route::Settings,
     ];
@@ -28,6 +30,7 @@ impl Route {
             Route::Cpu => "CPU",
             Route::Processes => "Processes",
             Route::Ports => "Ports",
+            Route::Hardware => "Hardware",
             Route::Runs => "Runs",
             Route::Settings => "Settings",
         }
@@ -39,8 +42,9 @@ impl Route {
             Route::Cpu => "ctrl-2",
             Route::Processes => "ctrl-3",
             Route::Ports => "ctrl-4",
-            Route::Runs => "ctrl-5",
-            Route::Settings => "ctrl-6",
+            Route::Hardware => "ctrl-5",
+            Route::Runs => "ctrl-6",
+            Route::Settings => "ctrl-7",
         }
     }
 }

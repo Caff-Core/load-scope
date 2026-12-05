@@ -3,6 +3,7 @@
 use crate::admin::Shield;
 use crate::state::{host::Host, navigation::Route};
 use crate::ui::cpu::CpuView;
+use crate::ui::hardware::HardwareView;
 use crate::ui::header::{Header, window_action_handlers};
 use crate::ui::ports::{PortsEvent, PortsView};
 use crate::ui::processes::ProcessesView;
@@ -25,7 +26,15 @@ use monitor_core::{Cadence, fixture::FixtureSpec};
 
 actions!(
     shell,
-    [GoOverview, GoCpu, GoProcesses, GoPorts, GoRuns, GoSettings]
+    [
+        GoOverview,
+        GoCpu,
+        GoProcesses,
+        GoPorts,
+        GoHardware,
+        GoRuns,
+        GoSettings
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -34,6 +43,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(Route::Cpu.shortcut(), GoCpu, None),
         KeyBinding::new(Route::Processes.shortcut(), GoProcesses, None),
         KeyBinding::new(Route::Ports.shortcut(), GoPorts, None),
+        KeyBinding::new(Route::Hardware.shortcut(), GoHardware, None),
         KeyBinding::new(Route::Runs.shortcut(), GoRuns, None),
         KeyBinding::new(Route::Settings.shortcut(), GoSettings, None),
     ]);
@@ -45,6 +55,7 @@ fn icon(route: Route) -> IconName {
         Route::Cpu => IconName::Cpu,
         Route::Processes => IconName::SquareTerminal,
         Route::Ports => IconName::Network,
+        Route::Hardware => IconName::HardDrive,
         Route::Runs => IconName::Play,
         Route::Settings => IconName::Settings,
     }
@@ -60,6 +71,7 @@ pub struct Shell {
     pub cpu: Entity<CpuView>,
     pub processes: Entity<ProcessesView>,
     pub ports: Entity<PortsView>,
+    pub hardware: Entity<HardwareView>,
     pub runs: Entity<RunsView>,
     search: Entity<InputState>,
     search_error: Option<String>,
@@ -87,6 +99,13 @@ impl Shell {
             .set_process_details(Route::default() == Route::Processes);
         let processes = cx.new(|cx| ProcessesView::new(host.clone(), window, cx));
         let cpu = cx.new(|cx| CpuView::new(host.clone(), false, cx));
+        let hardware = cx.new(|_| {
+            HardwareView::new(
+                fixture
+                    .is_none()
+                    .then(collectors::linux::hardware::HardwareReader::default),
+            )
+        });
         let window_id = window.window_handle().window_id();
         host.update(cx, |h, _| h.set_window_visible(window_id, Some(true)));
         let ports = cx.new(|cx| PortsView::new(window, cx));
@@ -128,6 +147,7 @@ impl Shell {
             cpu,
             processes,
             ports,
+            hardware,
             runs,
             search,
             search_error: None,
@@ -160,6 +180,8 @@ impl Shell {
                 .read(cx)
                 .feed()
                 .set_process_details(route == Route::Processes);
+            self.hardware
+                .update(cx, |h, cx| h.set_visible(route == Route::Hardware, cx));
             cx.notify();
         }
         if route == Route::Runs {
@@ -276,6 +298,7 @@ impl Shell {
             (Route::Processes, _) => self.processes.clone().into_any_element(),
             (Route::Settings, _) => self.settings.clone().into_any_element(),
             (Route::Ports, _) => self.ports.clone().into_any_element(),
+            (Route::Hardware, _) => self.hardware.clone().into_any_element(),
             (Route::Runs, _) => self.runs.clone().into_any_element(),
             (Route::Overview, None) => div().child("Waiting for first sample…").into_any_element(),
         }
@@ -362,6 +385,9 @@ impl Render for Shell {
                 cx.listener(|this, _: &GoProcesses, w, cx| this.navigate(Route::Processes, w, cx)),
             )
             .on_action(cx.listener(|this, _: &GoPorts, w, cx| this.navigate(Route::Ports, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &GoHardware, w, cx| this.navigate(Route::Hardware, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &GoRuns, w, cx| this.navigate(Route::Runs, w, cx)))
             .on_action(
                 cx.listener(|this, _: &GoSettings, w, cx| this.navigate(Route::Settings, w, cx)),
@@ -461,6 +487,7 @@ pub(crate) mod tests {
     fn ctrl_digit_shortcuts_switch_routes(cx: &mut TestAppContext) {
         let (mut cx, shell) = open_shell(cx);
         for route in [
+            Route::Hardware,
             Route::Cpu,
             Route::Ports,
             Route::Settings,

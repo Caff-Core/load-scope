@@ -20,6 +20,7 @@ Run `cargo run -p load-scope` (Wayland) and `WAYLAND_DISPLAY= cargo run -p load-
 | CPU route (Ctrl+2) → Pop out opens a second window with its own header and controls; per-processor charts keep moving in both | Not run | Not run |
 | Minimize the main window while the pop-out is visible: pop-out charts keep moving; minimize both: CPU drops as above | Not run | Not run |
 | Open and close the pop-out 20 times: memory returns near its starting value (`ps -o rss -p <pid>`) | Not run | Not run |
+| Hardware (Ctrl+5): Drives lists real drives with read/write rates after 2 s and temperature where the drive reports it; Sensors shows `sensors` (lm_sensors) values within rounding | Not run | Not run |
 
 Known behavior: controls are only drawn under client-side decorations. When the window manager forces server-side decorations (X11 without compositor, some Wayland compositors), its own title bar provides them.
 
