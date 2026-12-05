@@ -177,6 +177,8 @@ impl Fixture {
                     },
                     // Fixtures have no real cgroups or working directories.
                     group: Reading::Unavailable,
+                    // A shallow tree: eight children per parent.
+                    parent: (i > 0).then(|| 1000 + (i as u32 - 1) / 8),
                 }
             })
             .collect();

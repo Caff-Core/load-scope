@@ -1,7 +1,7 @@
 //! Process list filtering and sorting. Pure functions so they run on a background thread.
 
 use monitor_core::{ProcessRow, Reading};
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcColumn {
@@ -51,6 +51,8 @@ pub struct ProcessQuery {
     pub filter: String,
     pub sort: ProcColumn,
     pub descending: bool,
+    /// Children under their parent, siblings in sort order.
+    pub tree: bool,
 }
 
 impl Default for ProcessQuery {
@@ -59,6 +61,7 @@ impl Default for ProcessQuery {
             filter: String::new(),
             sort: ProcColumn::Cpu,
             descending: true,
+            tree: false,
         }
     }
 }
@@ -126,6 +129,67 @@ pub fn arrange(rows: &[ProcessRow], q: &ProcessQuery) -> Vec<u32> {
     out
 }
 
+/// Tree mode: display order and depth per shown row. Filtering keeps matches and their
+/// ancestors; a process whose parent is not listed (or started later, so the PID was reused)
+/// is a root.
+pub fn arrange_tree(rows: &[ProcessRow], q: &ProcessQuery) -> (Vec<u32>, Vec<u16>) {
+    let by_pid: HashMap<u32, u32> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id.pid, i as u32))
+        .collect();
+    let parent = |i: u32| {
+        let r = &rows[i as usize];
+        let p = *by_pid.get(&r.parent?)?;
+        (p != i && rows[p as usize].id.start_ticks <= r.id.start_ticks).then_some(p)
+    };
+    let needle = q.filter.trim().to_lowercase();
+    let mut keep = vec![false; rows.len()];
+    for i in 0..rows.len() as u32 {
+        if matches(&rows[i as usize], &needle) {
+            let mut at = Some(i);
+            while let Some(x) = at.filter(|&x| !keep[x as usize]) {
+                keep[x as usize] = true;
+                at = parent(x);
+            }
+        }
+    }
+    // Every row in sort order, so each parent's children arrive already sorted.
+    let unfiltered = ProcessQuery {
+        filter: String::new(),
+        ..q.clone()
+    };
+    let mut children = vec![Vec::new(); rows.len()];
+    let mut roots = Vec::new();
+    for i in arrange(rows, &unfiltered) {
+        if keep[i as usize] {
+            match parent(i) {
+                Some(p) => children[p as usize].push(i),
+                None => roots.push(i),
+            }
+        }
+    }
+    let (mut order, mut depth) = (Vec::new(), Vec::new());
+    let mut seen = vec![false; rows.len()];
+    let mut stack: Vec<(u32, u16)> = roots.iter().rev().map(|&i| (i, 0)).collect();
+    while let Some((i, d)) = stack.pop() {
+        if std::mem::replace(&mut seen[i as usize], true) {
+            continue;
+        }
+        order.push(i);
+        depth.push(d);
+        stack.extend(children[i as usize].iter().rev().map(|&c| (c, d + 1)));
+    }
+    // Equal start times can form a parent cycle with no root; show those rows flat, never drop them.
+    for i in 0..rows.len() as u32 {
+        if keep[i as usize] && !seen[i as usize] {
+            order.push(i);
+            depth.push(0);
+        }
+    }
+    (order, depth)
+}
+
 /// Display text for a cell; missing values name their reason.
 pub fn cell_text(row: &ProcessRow, col: ProcColumn) -> String {
     fn missing<T>(r: &Reading<T>) -> &'static str {
@@ -182,6 +246,7 @@ mod tests {
             memory_bytes: Reading::Value(pid as u64 * 1024),
             disk_io: Reading::Unavailable,
             group: Reading::Unavailable,
+            parent: None,
         }
     }
 
@@ -240,6 +305,68 @@ mod tests {
         assert_eq!(pids(&r, &arrange(&r, &q)), [20]);
     }
 
+    /// Tree: children under parents with siblings sorted, reused PIDs not linked, a filter
+    /// keeps ancestors of matches, and a parent cycle is shown rather than dropped.
+    #[test]
+    fn tree_orders_children_under_parents() {
+        let mut r = rows(); // pids 10 cargo, 20 postgres, 30, 40
+        let mut child = |pid: u32, name: &str, parent: u32, cpu: f32, start: u64| {
+            let mut c = row(pid, name, Reading::Unavailable, Reading::Value(cpu));
+            c.parent = Some(parent);
+            c.id.start_ticks = start;
+            r.push(c);
+        };
+        child(11, "rustc", 10, 1.0, 5);
+        child(12, "rustc", 10, 9.0, 5);
+        child(13, "ld", 12, 0.5, 6);
+        child(14, "reused", 20, 0.1, 0); // started before its "parent": PID reuse
+        let q = ProcessQuery {
+            tree: true,
+            ..Default::default()
+        };
+        let (order, depth) = arrange_tree(&r, &q);
+        let shown: Vec<(u32, u16)> = order
+            .iter()
+            .zip(&depth)
+            .map(|(&i, &d)| (r[i as usize].id.pid, d))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (10, 0),
+                (12, 1),
+                (13, 2),
+                (11, 1),
+                (40, 0),
+                (20, 0),
+                (14, 0),
+                (30, 0)
+            ]
+        );
+
+        let q = ProcessQuery {
+            filter: "ld".into(),
+            tree: true,
+            ..Default::default()
+        };
+        let (order, depth) = arrange_tree(&r, &q);
+        assert_eq!(pids(&r, &order), [10, 12, 13]);
+        assert_eq!(depth, [0, 1, 2]);
+
+        let n = r.len();
+        r[n - 1].parent = Some(13);
+        r[n - 1].id.start_ticks = 6;
+        r[n - 2].parent = Some(14); // 13 <-> 14, equal start times
+        let (order, _) = arrange_tree(
+            &r,
+            &ProcessQuery {
+                tree: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(order.len(), r.len(), "no row dropped");
+    }
+
     fn pids(rows: &[ProcessRow], order: &[u32]) -> Vec<u32> {
         order.iter().map(|&i| rows[i as usize].id.pid).collect()
     }
@@ -265,6 +392,7 @@ mod tests {
             filter: f.into(),
             sort: ProcColumn::Pid,
             descending: false,
+            tree: false,
         };
         assert_eq!(pids(&r, &arrange(&r, &q("CARGO"))), [10, 40]);
         assert_eq!(pids(&r, &arrange(&r, &q("postgres"))), [20]);
@@ -283,16 +411,24 @@ mod tests {
             "rus", "rust", "node", "x",
         ];
         let mut times: Vec<std::time::Duration> = Vec::new();
-        for sort in ProcColumn::ALL {
-            for filter in typed {
-                let q = ProcessQuery {
-                    filter: filter.into(),
-                    sort,
-                    descending: true,
-                };
-                let t = std::time::Instant::now();
-                std::hint::black_box(arrange(&snap.processes, &q));
-                times.push(t.elapsed());
+        // Flat and tree mode share the budget.
+        for tree in [false, true] {
+            for sort in ProcColumn::ALL {
+                for filter in typed {
+                    let q = ProcessQuery {
+                        filter: filter.into(),
+                        sort,
+                        descending: true,
+                        tree,
+                    };
+                    let t = std::time::Instant::now();
+                    if tree {
+                        std::hint::black_box(arrange_tree(&snap.processes, &q));
+                    } else {
+                        std::hint::black_box(arrange(&snap.processes, &q));
+                    }
+                    times.push(t.elapsed());
+                }
             }
         }
         times.sort();
