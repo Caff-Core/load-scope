@@ -2,6 +2,7 @@
 
 pub mod hardware;
 pub mod parse;
+pub mod system;
 
 use crate::Source;
 use monitor_core::{
