@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod chart;
 pub mod header;
 pub mod overview;

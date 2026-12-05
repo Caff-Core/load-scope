@@ -1,5 +1,6 @@
 //! Ports route (AC-003): find which process owns a TCP listener or UDP socket.
 
+use crate::ui::actions::{ActionEvent, ActionPanel, Target};
 use collectors::{
     linux::{ProcessDetails, process_details},
     ports::{PortScan, PortStatus, Protocol, Socket, parse_port_query, scan},
@@ -13,6 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use monitor_core::{ProcessId, Reading};
+use process_control::Action;
 use std::collections::HashMap;
 
 pub enum PortsEvent {
@@ -28,7 +30,8 @@ pub struct PortsView {
     /// Working directories of owners on the queried port, resolved after the scan.
     details: HashMap<ProcessId, Option<ProcessDetails>>,
     scanning: Option<Task<()>>,
-    _subscription: Subscription,
+    pub actions: Entity<ActionPanel>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<PortsEvent> for PortsView {}
@@ -42,7 +45,12 @@ impl PortsView {
                 this.set_query(&text, cx);
             }
         });
+        let actions = cx.new(|_| ActionPanel::new());
+        let rescan = cx.subscribe(&actions, |this: &mut Self, _, _: &ActionEvent, cx| {
+            this.refresh(cx)
+        });
         Self {
+            actions,
             input,
             protocol: Protocol::Tcp,
             port: None,
@@ -50,7 +58,7 @@ impl PortsView {
             result: None,
             details: HashMap::new(),
             scanning: None,
-            _subscription: subscription,
+            _subscriptions: [subscription, rescan],
         }
     }
 
@@ -178,11 +186,29 @@ impl PortsView {
                         Some(None) => " · exited".into(),
                         _ => String::new(),
                     };
+                    let key = (i << 32) | o.id.pid as usize;
+                    let target = Target {
+                        id,
+                        name: o.name.to_string().into(),
+                        port: Some((s.protocol, s.local.port(), s.local.to_string().into())),
+                    };
+                    let act = |label: &'static str, action: Action| {
+                        let (target, actions) = (target.clone(), self.actions.clone());
+                        Button::new((label, key))
+                            .xsmall()
+                            .outline()
+                            .label(action.label())
+                            .on_click(move |_, _, cx| {
+                                actions.update(cx, |a, cx| a.request(target.clone(), action, cx))
+                            })
+                    };
                     h_flex()
                         .gap_2()
                         .child(format!("{} ({}){cwd}", o.name, o.id.pid))
+                        .child(act("end", Action::EndTask))
+                        .child(act("kill", Action::Kill))
                         .child(
-                            Button::new(("show", i * 64 + o.id.pid as usize % 64))
+                            Button::new(("show", key))
                                 .xsmall()
                                 .label("Show in Processes")
                                 .on_click(cx.listener(move |_, _, _, cx| {
@@ -282,14 +308,19 @@ impl Render for PortsView {
                 body = body.children(rows);
             }
         }
-        v_flex().size_full().gap_3().child(header).child(
-            div()
-                .id("ports-results")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(body),
-        )
+        v_flex()
+            .size_full()
+            .gap_3()
+            .child(header)
+            .child(self.actions.clone())
+            .child(
+                div()
+                    .id("ports-results")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
     }
 }
 

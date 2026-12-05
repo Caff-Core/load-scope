@@ -1,0 +1,13 @@
+[package]
+name = "process-control"
+description = "Typed, revalidated process actions for load-scope"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+monitor-core = { path = "../monitor-core" }
+collectors = { path = "../collectors" }
+rustix = { version = "1.1", features = ["process", "event"] }
