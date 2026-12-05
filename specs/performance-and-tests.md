@@ -1,0 +1,30 @@
+# Performance and verification
+
+## AC-004 · Resource budgets
+
+Measure release builds on a documented Linux reference machine, including local helpers. Record desktop environment, hardware, fixture parameters, cadence, warm-up and sampling window. The figures below are proposed pending the prototype baseline.
+
+| Scenario | Target |
+|---|---|
+| Overview with 1,000 processes | At most 80 MiB resident memory and average CPU at or below 2% of one logical CPU |
+| Replay with 256 logical CPUs and 10,000 processes | At most 150 MiB resident memory and 95th percentile search keystroke to committed results under 50 ms |
+| Minimized, recording and alerts off | Pause hidden visual work and expensive collectors. Average CPU at or below 0.5% of one logical CPU. |
+| One-hour soak | Memory stabilizes after warm-up. Repeatedly opening and closing pop-outs releases their tasks and observers. |
+
+Start with 500 ms core sampling and graph cadence, 1 s labels and process refresh, 2–5 s hardware readings, and 60 s or slower drive health. Honor collector minima. Keep numeric and graph updates independent. Cap in-memory history, share per-host buffers, coalesce UI backlog, batch disk writes, and skip hidden views. Downsample to visible plot width while preserving peaks. Apply optional exponential smoothing only to rendered series.
+
+## Verification matrix
+
+| Acceptance | Test and evidence | Status |
+|---|---|---|
+| AC-001 | TEST-001 · Native window smoke on Wayland/X11 where available. Buttons, native state, dragging, resizing, keyboard and pop-out teardown. | Not run |
+| AC-002 | TEST-002 · Theme switch, restart, invalid import and visual contrast checks under all four presets. | Not run |
+| AC-003 | TEST-003 · TCP and UDP fixtures on IPv4/IPv6 using disposable listeners. Verify validation, multiple owners and partial visibility. | Not run |
+| AC-004 | TEST-004 · Release profiling, deterministic heavy fixture and one-hour soak. Record timings and resource measurements. Unit-test rate math and reset gaps. | Not run |
+| AC-005 | TEST-005 · Find and terminate a disposable listener, then rebind. Test stale identities, multiple results and a respawning listener. | Not run |
+| AC-006 | TEST-006 · Mock authorization boundary and opt-in native polkit test. Verify denial, cancellation, expiry between confirmation and execution, and unchanged target on rejection. | Not run |
+| AC-007 | TEST-007 · Parallel build fixture with exited workers, phase markers and changed stage timings. Redact token and path fixtures, then import and reproduce totals. | Not run |
+| AC-008 | TEST-008 · Cross-platform smoke and capability record. Exercise denied actions, absent sensors, and persistence after restart. | Not run |
+| AC-009 | TEST-009 · Container throttled on an idle host, trigger capture limits, and remote disconnect and restart. Verify gaps, deduplication, alert recovery and bounded retention. | Not run |
+
+Use Cargo Nextest for test execution, proptest where useful for parsers and counter math, and tracing for diagnostics. Keep synthetic fixtures runnable without elevation or special hardware. Report environment-dependent tests as skipped or not run when their prerequisites are absent.
