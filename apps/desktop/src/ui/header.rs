@@ -133,8 +133,8 @@ mod tests {
     use super::{CloseWindow, Header, Minimize, ToggleMaximize, draws_controls, maximize_control};
     use gpui::{
         AppContext as _, Context, Decorations, Entity, FocusHandle, InteractiveElement as _,
-        IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, ParentElement as _, Render, Styled as _,
-        TestAppContext, Tiling, VisualTestContext, Window, div,
+        IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Tiling,
+        VisualTestContext, Window, div,
     };
     use std::{cell::RefCell, rc::Rc};
 
@@ -202,14 +202,7 @@ mod tests {
     /// Tab to the next control, then activate it with a full key press as a user would.
     fn tab_and_press(cx: &mut VisualTestContext, key: &'static str) {
         cx.simulate_keystrokes("tab");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let keystroke = Keystroke::parse(key).unwrap();
-        cx.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(KeyUpEvent { keystroke });
+        crate::ui::shell::tests::press(cx, key);
     }
 
     #[gpui::test]
