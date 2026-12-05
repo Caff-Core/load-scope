@@ -47,6 +47,12 @@ fn sample(t_ms: u64) -> Sample {
             disk_write: Reading::Value(1.5),
             processes: Reading::Value(3),
         },
+        top: vec![Contributor {
+            pid: 42,
+            name: "rustc".into(),
+            cpu_percent: Reading::Unavailable,
+            memory_bytes: 1 << 20,
+        }],
     }
 }
 
@@ -128,6 +134,17 @@ fn corruption_before_the_last_line_is_an_error() {
     let s = serde_json::to_string(&Line::Sample(sample(0))).unwrap();
     write_raw(&path, &[&h, "{oops", &s]);
     assert!(matches!(read(&path), Err(ReadError::Line { line: 2, .. })));
+}
+
+/// Captures written before `top` existed still read, with no contributors.
+#[test]
+fn samples_without_contributors_still_read() {
+    let mut line = serde_json::to_value(Line::Sample(sample(0))).unwrap();
+    line.as_object_mut().unwrap().remove("top");
+    let Line::Sample(s) = serde_json::from_value(line).unwrap() else {
+        panic!("not a sample")
+    };
+    assert!(s.top.is_empty());
 }
 
 #[test]

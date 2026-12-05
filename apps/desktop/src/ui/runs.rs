@@ -194,7 +194,14 @@ impl Render for RunsView {
                     }
                 });
             });
-            let panel = crate::ui::compare::compare(a, b, self.cursor, on_hover, cx);
+            let all: Vec<&Capture> = self
+                .runs
+                .iter()
+                .flatten()
+                .flatten()
+                .filter_map(|r| r.capture.as_ref().ok())
+                .collect();
+            let panel = crate::ui::compare::compare(a, b, &all, self.cursor, on_hover, cx);
             return v_flex()
                 .size_full()
                 .gap_3()

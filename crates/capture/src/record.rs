@@ -1,6 +1,8 @@
 //! `load-scope record -- <cmd>` (AC-007): run a command, sample it, write a capture.
 
-use crate::{Coverage, End, Exit, Git, Header, Host, SCHEMA, Sample, Workload, Writer};
+use crate::{
+    Contributor, Coverage, End, Exit, Git, Header, Host, SCHEMA, Sample, Workload, Writer,
+};
 use collectors::{Source, linux::LinuxSource, linux::parse};
 use monitor_core::{HostSnapshot, Reading};
 use std::{
@@ -164,17 +166,86 @@ enum Meter {
         dir: PathBuf,
         prev: Option<(Counters, Duration)>,
         has_io: bool,
+        procs: Option<(Ticks, Duration)>,
     },
     Polling {
         root: u32,
         peak: u64,
-        /// CPU ticks per process identity at the previous sample.
-        prev: Option<(Ticks, Duration)>,
+        procs: Option<(Ticks, Duration)>,
     },
 }
 
+/// How many contributors each sample keeps.
+const TOP: usize = 5;
+
+/// Members' total CPU and memory, and the busiest of them, from per-identity tick deltas
+/// (so a reused PID never yields a bogus delta).
+fn observe(
+    members: &HashMap<u32, parse::PidStat>,
+    prev: &mut Option<(Ticks, Duration)>,
+    at: Duration,
+) -> (Reading<f32>, u64, Vec<Contributor>) {
+    let page = rustix::param::page_size() as u64;
+    let clk = rustix::param::clock_ticks_per_second() as f64;
+    let before = prev.take().filter(|(_, t0)| at > *t0);
+    let used = |pid: u32, s: &parse::PidStat| {
+        let (b, t0) = before.as_ref()?;
+        let then = b.get(&(pid, s.start_ticks))?;
+        Some((s.cpu_ticks.saturating_sub(*then), *t0))
+    };
+    let pct =
+        |ticks: u64, t0: Duration| (ticks as f64 / clk / (at - t0).as_secs_f64() * 100.0) as f32;
+    let total = before.as_ref().map_or(Reading::Unavailable, |(_, t0)| {
+        let ticks = members
+            .iter()
+            .filter_map(|(p, s)| used(*p, s))
+            .map(|(u, _)| u)
+            .sum();
+        Reading::Value(pct(ticks, *t0))
+    });
+    let mut top: Vec<Contributor> = members
+        .iter()
+        .map(|(pid, s)| Contributor {
+            pid: *pid,
+            name: s.comm.clone(),
+            cpu_percent: used(*pid, s)
+                .map_or(Reading::Unavailable, |(u, t0)| Reading::Value(pct(u, t0))),
+            memory_bytes: s.rss_pages * page,
+        })
+        .collect();
+    let mem = top.iter().map(|c| c.memory_bytes).sum();
+    let cpu = |c: &Contributor| c.cpu_percent.value().unwrap_or(-1.0);
+    top.sort_by(|a, b| {
+        cpu(b)
+            .total_cmp(&cpu(a))
+            .then(b.memory_bytes.cmp(&a.memory_bytes))
+    });
+    top.truncate(TOP);
+    *prev = Some((
+        members
+            .iter()
+            .map(|(p, s)| ((*p, s.start_ticks), s.cpu_ticks))
+            .collect(),
+        at,
+    ));
+    (total, mem, top)
+}
+
+/// Processes in a cgroup, read through /proc.
+fn cgroup_members(dir: &Path) -> HashMap<u32, parse::PidStat> {
+    fs::read_to_string(dir.join("cgroup.procs"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .filter_map(|pid| {
+            let s = parse::pid_stat(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+            Some((pid, s))
+        })
+        .collect()
+}
+
 impl Meter {
-    fn sample(&mut self, at: Duration) -> Workload {
+    fn sample(&mut self, at: Duration) -> (Workload, Vec<Contributor>) {
         let gap = Workload {
             cpu_percent: Reading::Unavailable,
             memory_bytes: Reading::Unavailable,
@@ -183,13 +254,20 @@ impl Meter {
             processes: Reading::Unavailable,
         };
         match self {
-            Meter::Cgroup { dir, prev, has_io } => {
-                let Ok((now, current, procs)) = read_cgroup(dir) else {
-                    return gap;
+            Meter::Cgroup {
+                dir,
+                prev,
+                has_io,
+                procs,
+            } => {
+                let (_, _, top) = observe(&cgroup_members(dir), procs, at);
+                let Ok((now, current, nprocs)) = read_cgroup(dir) else {
+                    return (gap, top);
                 };
                 *has_io = dir.join("io.stat").exists();
                 let rate =
                     |a: u64, b: u64, dt: f64| Reading::Value(a.saturating_sub(b) as f64 / dt);
+                let io = |has: bool, r: Reading<f64>| if has { r } else { Reading::Unavailable };
                 let w = match *prev {
                     Some((p, t0)) if at > t0 => {
                         let dt = (at - t0).as_secs_f64();
@@ -199,51 +277,25 @@ impl Meter {
                                     as f32,
                             ),
                             memory_bytes: Reading::Value(current),
-                            disk_read: if *has_io {
-                                rate(now.read, p.read, dt)
-                            } else {
-                                Reading::Unavailable
-                            },
-                            disk_write: if *has_io {
-                                rate(now.write, p.write, dt)
-                            } else {
-                                Reading::Unavailable
-                            },
-                            processes: Reading::Value(procs),
+                            disk_read: io(*has_io, rate(now.read, p.read, dt)),
+                            disk_write: io(*has_io, rate(now.write, p.write, dt)),
+                            processes: Reading::Value(nprocs),
                         }
                     }
                     _ => Workload {
                         memory_bytes: Reading::Value(current),
-                        processes: Reading::Value(procs),
+                        processes: Reading::Value(nprocs),
                         ..gap
                     },
                 };
                 *prev = Some((now, at));
-                w
+                (w, top)
             }
-            Meter::Polling { root, peak, prev } => {
+            Meter::Polling { root, peak, procs } => {
                 let members = descendants(*root);
-                let page = rustix::param::page_size() as u64;
-                let clk = rustix::param::clock_ticks_per_second() as f64;
-                let mem: u64 = members.values().map(|s| s.rss_pages * page).sum();
+                let (cpu, mem, top) = observe(&members, procs, at);
                 *peak = (*peak).max(mem);
-                // Per identity, so a reused PID never yields a bogus delta.
-                let ticks: Ticks = members
-                    .iter()
-                    .map(|(pid, s)| ((*pid, s.start_ticks), s.cpu_ticks))
-                    .collect();
-                let cpu = match prev.take() {
-                    Some((before, t0)) if at > t0 => {
-                        let used: u64 = ticks
-                            .iter()
-                            .filter_map(|(id, t)| before.get(id).map(|b| t.saturating_sub(*b)))
-                            .sum();
-                        Reading::Value((used as f64 / clk / (at - t0).as_secs_f64() * 100.0) as f32)
-                    }
-                    _ => Reading::Unavailable,
-                };
-                *prev = Some((ticks, at));
-                Workload {
+                let w = Workload {
                     cpu_percent: cpu,
                     memory_bytes: if members.is_empty() {
                         Reading::Unavailable
@@ -252,7 +304,8 @@ impl Meter {
                     },
                     processes: Reading::Value(members.len() as u32),
                     ..gap
-                }
+                };
+                (w, top)
             }
         }
     }
@@ -323,7 +376,12 @@ fn descendants(root: u32) -> HashMap<u32, parse::PidStat> {
     out
 }
 
-fn snapshot_to_sample(at: Duration, snap: &HostSnapshot, workload: Workload) -> Sample {
+fn snapshot_to_sample(
+    at: Duration,
+    snap: &HostSnapshot,
+    workload: Workload,
+    top: Vec<Contributor>,
+) -> Sample {
     Sample {
         t_ms: at.as_millis() as u64,
         host_cpu: snap.cpu.total_percent.clone(),
@@ -334,6 +392,7 @@ fn snapshot_to_sample(at: Duration, snap: &HostSnapshot, workload: Workload) -> 
         net_read: snap.network.read.clone(),
         net_write: snap.network.write.clone(),
         workload,
+        top,
     }
 }
 
@@ -385,11 +444,12 @@ pub fn record(opts: &Options) -> io::Result<Recorded> {
             dir,
             prev: None,
             has_io: false,
+            procs: None,
         },
         None => Meter::Polling {
             root: pid,
             peak: 0,
-            prev: None,
+            procs: None,
         },
     };
 
@@ -424,8 +484,8 @@ pub fn record(opts: &Options) -> io::Result<Recorded> {
     let mut next = started;
     let (status, finished) = loop {
         let at = snap.at;
-        let workload = meter.sample(at);
-        writer.sample(&snapshot_to_sample(at, &snap, workload))?;
+        let (workload, top) = meter.sample(at);
+        writer.sample(&snapshot_to_sample(at, &snap, workload, top))?;
         next += opts.sample;
         match exited.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok((status, at)) => break (status?, at),

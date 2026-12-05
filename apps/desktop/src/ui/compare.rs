@@ -1,6 +1,6 @@
 //! Compare panel (AC-007): two runs aligned at command start, numeric deltas, shared cursor.
 
-use crate::state::compare::{Row, at, deltas, human_bytes, series, span};
+use crate::state::compare::{Row, at, busiest_cpus, deltas, human_bytes, series, span};
 use crate::ui::chart::{HoverHandler, LineChart, Series, nice_max};
 use crate::ui::overview::{fmt_reading, percent, rate};
 use capture::{Capture, Sample};
@@ -52,22 +52,44 @@ const METRICS: [Metric; 4] = [
     },
 ];
 
-/// Values of one run at the cursor, or why there are none.
-fn at_text(c: &Capture, t: Duration, max_gap: Duration) -> String {
-    match at(c, t, max_gap) {
-        None => "no sample".into(),
-        Some(s) => format!(
-            "CPU {} · memory {} · disk write {}",
-            percent(&s.workload.cpu_percent),
-            fmt_reading(&s.workload.memory_bytes, |v| human_bytes(v as f64)),
-            rate(&s.workload.disk_write),
-        ),
-    }
+/// Values of one run at the cursor, or why there are none: workload totals, the busiest
+/// logical processors, and the top processes the recorder observed then.
+pub fn at_text(c: &Capture, t: Duration, max_gap: Duration) -> String {
+    let Some(s) = at(c, t, max_gap) else {
+        return "no sample".into();
+    };
+    let cpus: Vec<String> = busiest_cpus(s, 3)
+        .iter()
+        .map(|(i, v)| format!("CPU {i} {v:.0}%"))
+        .collect();
+    let top: Vec<String> = s
+        .top
+        .iter()
+        .take(3)
+        .map(|p| format!("{} ({}) {}", p.name, p.pid, percent(&p.cpu_percent)))
+        .collect();
+    format!(
+        "CPU {} · memory {} · disk write {} · busiest {} · observed {}",
+        percent(&s.workload.cpu_percent),
+        fmt_reading(&s.workload.memory_bytes, |v| human_bytes(v as f64)),
+        rate(&s.workload.disk_write),
+        if cpus.is_empty() {
+            "unavailable".into()
+        } else {
+            cpus.join(", ")
+        },
+        if top.is_empty() {
+            "no processes".into()
+        } else {
+            top.join(", ")
+        },
+    )
 }
 
 pub fn compare(
     a: &Capture,
     b: &Capture,
+    all: &[&Capture],
     cursor: Option<Duration>,
     on_hover: HoverHandler,
     cx: &App,
@@ -78,22 +100,33 @@ pub fn compare(
     let max_gap = Duration::from_millis(sample_ms * 5 / 2);
     let cell = |w: f32, text: String| div().w(px(w)).flex_shrink_0().child(text);
     let table_row = |r: &Row, bold: bool| {
-        h_flex()
-            .gap_3()
+        v_flex()
             .py_1()
             .border_b_1()
             .border_color(theme.border)
             .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
-            .child(cell(120., r.metric.into()))
-            .child(cell(180., r.a.clone()))
-            .child(cell(180., r.b.clone()))
-            .child(cell(180., r.delta.clone()))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(cell(120., r.metric.into()))
+                    .child(cell(180., r.a.clone()))
+                    .child(cell(180., r.b.clone()))
+                    .child(cell(180., r.delta.clone())),
+            )
+            .children(r.spread.clone().map(|s| {
+                div()
+                    .pl(px(132.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("repeated trials (same command and commit): {s}"))
+            }))
     };
     let heading = Row {
         metric: "",
         a: "A (older)".into(),
         b: "B (newer)".into(),
         delta: "B − A".into(),
+        spread: None,
     };
     let cursor_text = match cursor {
         Some(t) => format!(
@@ -168,7 +201,7 @@ pub fn compare(
                 .text_sm()
                 .font_family("monospace")
                 .child(table_row(&heading, true))
-                .children(deltas(a, b).iter().map(|r| table_row(r, false))),
+                .children(deltas(a, b, all).iter().map(|r| table_row(r, false))),
         )
         .child(
             div()
