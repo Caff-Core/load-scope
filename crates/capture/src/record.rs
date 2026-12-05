@@ -479,8 +479,23 @@ pub fn record(opts: &Options) -> io::Result<Recorded> {
     let use_scope = opts.cgroup && scope_available();
     let mut cmd = if use_scope {
         let mut c = Command::new("systemd-run");
-        c.args(["--user", "--scope", "--quiet", "--collect", "--"])
-            .arg(program);
+        // A recognisable unit name lets the Processes view group the workload.
+        let unit = format!(
+            "{}{}-{}",
+            collectors::linux::WORKLOAD_SCOPE_PREFIX,
+            std::process::id(),
+            now_unix_ms()
+        );
+        c.args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "--unit",
+            &unit,
+            "--",
+        ])
+        .arg(program);
         c
     } else {
         Command::new(program)

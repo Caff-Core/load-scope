@@ -11,16 +11,18 @@ pub enum ProcColumn {
     Cpu,
     Memory,
     DiskIo,
+    Group,
 }
 
 impl ProcColumn {
-    pub const ALL: [ProcColumn; 6] = [
+    pub const ALL: [ProcColumn; 7] = [
         ProcColumn::Pid,
         ProcColumn::Name,
         ProcColumn::User,
         ProcColumn::Cpu,
         ProcColumn::Memory,
         ProcColumn::DiskIo,
+        ProcColumn::Group,
     ];
 
     pub fn title(self) -> &'static str {
@@ -31,11 +33,15 @@ impl ProcColumn {
             ProcColumn::Cpu => "CPU %",
             ProcColumn::Memory => "Memory",
             ProcColumn::DiskIo => "Disk I/O",
+            ProcColumn::Group => "Group",
         }
     }
 
     pub fn numeric(self) -> bool {
-        !matches!(self, ProcColumn::Name | ProcColumn::User)
+        !matches!(
+            self,
+            ProcColumn::Name | ProcColumn::User | ProcColumn::Group
+        )
     }
 }
 
@@ -64,6 +70,7 @@ fn matches(row: &ProcessRow, needle: &str) -> bool {
     row.name.to_lowercase().contains(needle)
         || matches!(&row.user, Reading::Value(u) if u.to_lowercase().contains(needle))
         || row.id.pid.to_string().starts_with(needle)
+        || matches!(&row.group, Reading::Value(g) if g.label.to_lowercase().contains(needle))
 }
 
 /// Orders present values; missing readings compare as `None` so callers can keep them last.
@@ -81,6 +88,10 @@ fn key_cmp(a: &ProcessRow, b: &ProcessRow, col: ProcColumn) -> Option<Ordering> 
         ProcColumn::Cpu => opt(a.cpu_percent.value(), b.cpu_percent.value()),
         ProcColumn::Memory => opt(a.memory_bytes.value(), b.memory_bytes.value()),
         ProcColumn::DiskIo => opt(a.disk_io.value(), b.disk_io.value()),
+        ProcColumn::Group => match (&a.group, &b.group) {
+            (Reading::Value(x), Reading::Value(y)) => Some(x.label.cmp(&y.label)),
+            _ => None,
+        },
     }
 }
 
@@ -91,6 +102,7 @@ fn has_key(row: &ProcessRow, col: ProcColumn) -> bool {
         ProcColumn::Cpu => row.cpu_percent.value().is_some(),
         ProcColumn::Memory => row.memory_bytes.value().is_some(),
         ProcColumn::DiskIo => row.disk_io.value().is_some(),
+        ProcColumn::Group => matches!(row.group, Reading::Value(_)),
     }
 }
 
@@ -144,6 +156,11 @@ pub fn cell_text(row: &ProcessRow, col: ProcColumn) -> String {
             Reading::Value(v) => format!("{:.1} kB/s", v / 1e3),
             r => missing(r).into(),
         },
+        ProcColumn::Group => match &row.group {
+            Reading::Value(g) => g.label.to_string(),
+            Reading::Unavailable => "unknown".into(),
+            r => missing(r).into(),
+        },
     }
 }
 
@@ -164,6 +181,7 @@ mod tests {
             cpu_percent: cpu,
             memory_bytes: Reading::Value(pid as u64 * 1024),
             disk_io: Reading::Unavailable,
+            group: Reading::Unavailable,
         }
     }
 
@@ -189,6 +207,37 @@ mod tests {
                 Reading::Value(50.0),
             ),
         ]
+    }
+
+    /// Grouped rows sort by group label and match the filter by it; unknown groups go last
+    /// and read "unknown", never an invented group.
+    #[test]
+    fn group_column_sorts_filters_and_names_unknown() {
+        use monitor_core::{Group, GroupKind};
+        let mut r = rows();
+        let g = |label: &str| {
+            Reading::Value(Group {
+                kind: GroupKind::Project,
+                label: label.into(),
+                evidence: "test".into(),
+            })
+        };
+        r[0].group = g("zeta");
+        r[1].group = g("alpha");
+        r[2].group = Reading::Denied;
+        let q = ProcessQuery {
+            sort: ProcColumn::Group,
+            descending: false,
+            ..Default::default()
+        };
+        assert_eq!(pids(&r, &arrange(&r, &q)), [20, 10, 30, 40]);
+        assert_eq!(cell_text(&r[3], ProcColumn::Group), "unknown");
+        assert_eq!(cell_text(&r[2], ProcColumn::Group), "denied");
+        let q = ProcessQuery {
+            filter: "alph".into(),
+            ..Default::default()
+        };
+        assert_eq!(pids(&r, &arrange(&r, &q)), [20]);
     }
 
     fn pids(rows: &[ProcessRow], order: &[u32]) -> Vec<u32> {

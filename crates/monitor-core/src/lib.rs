@@ -6,6 +6,7 @@ pub mod snapshot;
 pub mod ticker;
 
 pub use snapshot::{
-    CpuSample, HostSnapshot, IoSample, MemorySample, ProcessId, ProcessRow, Reading,
+    CpuSample, Group, GroupKind, HostSnapshot, IoSample, MemorySample, ProcessId, ProcessRow,
+    Reading,
 };
 pub use ticker::{Cadence, Ticker};

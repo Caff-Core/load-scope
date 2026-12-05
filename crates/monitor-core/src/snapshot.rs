@@ -46,6 +46,25 @@ pub struct ProcessRow {
     /// Storage read + write bytes/s (`/proc/<pid>/io` read_bytes/write_bytes). Excludes
     /// page-cache hits and pipes, unlike broad rchar/wchar I/O.
     pub disk_io: Reading<f64>,
+    /// What the process belongs to; unknown membership is a missing reading, never a guess.
+    pub group: Reading<Group>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupKind {
+    /// Started by `load-scope record` (its own cgroup scope).
+    Workload,
+    Container,
+    /// Working directory inside a project (Git root or build manifest).
+    Project,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub kind: GroupKind,
+    pub label: Arc<str>,
+    /// Why the process is in this group, e.g. its cgroup path or working directory.
+    pub evidence: Arc<str>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

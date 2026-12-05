@@ -175,6 +175,8 @@ impl Fixture {
                             0.0
                         })
                     },
+                    // Fixtures have no real cgroups or working directories.
+                    group: Reading::Unavailable,
                 }
             })
             .collect();

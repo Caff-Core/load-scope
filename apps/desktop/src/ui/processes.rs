@@ -59,6 +59,7 @@ impl TableDelegate for ProcessDelegate {
             ProcColumn::Cpu => c.width(px(90.)).descending(),
             ProcColumn::Memory => c.width(px(120.)),
             ProcColumn::DiskIo => c.width(px(110.)),
+            ProcColumn::Group => c.width(px(180.)),
         };
         if col.numeric() { c.text_right() } else { c }
     }
@@ -226,9 +227,23 @@ impl ProcessesView {
             monitor_core::Reading::Stale => "stale".into(),
             monitor_core::Reading::Error(e) => format!("error: {e}"),
         };
+        let group = self
+            .host
+            .read(cx)
+            .model
+            .readout
+            .as_ref()
+            .and_then(|r| r.processes.iter().find(|p| p.id == id))
+            .map_or(String::new(), |p| match &p.group {
+                monitor_core::Reading::Value(g) => {
+                    format!(" · group {} ({})", g.label, g.evidence)
+                }
+                monitor_core::Reading::Denied => " · group unknown (access denied)".into(),
+                _ => " · group unknown (no recording, container or project found)".into(),
+            });
         Some(match &self.details {
             Some((d_id, Some(d))) if *d_id == id => format!(
-                "PID {} · working directory {} · command {}",
+                "PID {} · working directory {} · command {}{group}",
                 id.pid,
                 text(&d.cwd),
                 text(&d.cmdline)
