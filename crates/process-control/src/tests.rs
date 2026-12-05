@@ -198,3 +198,110 @@ fn respawned_or_sibling_listener_is_reported() {
         other => panic!("expected a new listener, got {other:?}"),
     }
 }
+
+fn task_field(pid: u32, read: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .flatten()
+        .filter_map(|t| read(&t.path().to_string_lossy()))
+        .collect()
+}
+
+fn state(pid: u32) -> char {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    parse::pid_stat(&stat).unwrap().state
+}
+
+/// AC-008: suspend stops the process and resume continues it; a stale identity is untouched.
+#[test]
+fn suspend_and_resume_a_disposable_process() {
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let id = id_of(&child);
+    assert_eq!(act(id, Action::Suspend, WAIT), Outcome::Applied);
+    assert_eq!(state(id.pid), 'T');
+    let stale = ProcessId {
+        start_ticks: id.start_ticks + 1,
+        ..id
+    };
+    assert_eq!(act(stale, Action::Resume, WAIT), Outcome::Replaced);
+    assert_eq!(state(id.pid), 'T', "stale request changed nothing");
+    assert_eq!(act(id, Action::Resume, WAIT), Outcome::Applied);
+    assert_ne!(state(id.pid), 'T');
+    let _ = (child.kill(), child.wait());
+}
+
+/// Priority and affinity reach every thread, not only the main one. Runs on this test process
+/// (nextest gives each test its own), which has extra threads.
+#[test]
+fn priority_and_affinity_apply_to_every_thread() {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let workers: Vec<_> = (0..3)
+        .map(|_| {
+            let rx_ok = tx.clone();
+            std::thread::spawn(move || {
+                drop(rx_ok);
+                std::thread::park_timeout(Duration::from_secs(5));
+            })
+        })
+        .collect();
+    drop(tx);
+    let _ = rx.recv();
+    let me = std::process::id();
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let id = ProcessId {
+        pid: me,
+        start_ticks: parse::pid_stat(&stat).unwrap().start_ticks,
+    };
+    let current = parse::pid_stat(&stat).unwrap().nice;
+    let lower = (current + 3).min(19);
+    assert_eq!(act(id, Action::Priority(lower), WAIT), Outcome::Applied);
+    let nices = task_field(me, |t| {
+        parse::pid_stat(&std::fs::read_to_string(format!("{t}/stat")).ok()?)
+            .map(|s| s.nice.to_string())
+    });
+    assert!(nices.len() >= 2, "{nices:?}");
+    assert!(nices.iter().all(|n| *n == lower.to_string()), "{nices:?}");
+    // Raising priority back needs CAP_SYS_NICE or RLIMIT_NICE: either applied or denied, never
+    // claimed without effect.
+    match act(id, Action::Priority(current), WAIT) {
+        Outcome::Applied | Outcome::Denied => {}
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let allowed = |t: &str| {
+        std::fs::read_to_string(format!("{t}/status"))
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
+            .map(|v| v.trim().to_string())
+    };
+    let first = Cpus::parse(&allowed("/proc/self").unwrap())
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap();
+    let one = Cpus::parse(&first.to_string()).unwrap();
+    assert_eq!(act(id, Action::Affinity(one), WAIT), Outcome::Applied);
+    let lists = task_field(me, allowed);
+    assert!(lists.iter().all(|l| *l == first.to_string()), "{lists:?}");
+    let none = Cpus::parse("1023").unwrap();
+    assert!(matches!(
+        act(id, Action::Affinity(none), WAIT),
+        Outcome::Unsupported(_)
+    ));
+    for w in workers {
+        w.thread().unpark();
+        let _ = w.join();
+    }
+}
+
+#[test]
+fn cpu_lists_round_trip() {
+    let c = Cpus::parse(" 0-3, 8,10-11 ").unwrap();
+    assert_eq!(c.to_string(), "0-3,8,10-11");
+    assert_eq!(c.iter().collect::<Vec<_>>(), [0, 1, 2, 3, 8, 10, 11]);
+    assert_eq!(Cpus::parse("1023").unwrap().to_string(), "1023");
+    for bad in ["", "a", "3-1", "1024", "0,,1"] {
+        assert_eq!(Cpus::parse(bad), None, "{bad}");
+    }
+}

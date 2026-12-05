@@ -40,5 +40,8 @@ sudo -u nobody python3 -c "import time;time.sleep(600)" &   # a process owned by
 | A second action within the keep period does not prompt; after polkit expiry it prompts again | Not run |
 | Status bar returns to Admin: locked when polkit expires the authorization; no app timer extends it | Not run |
 | Helper exits after about two minutes idle | Not run |
+| Suspend / Resume on another user's process go through the same signal-process prompt | Not run |
+| Set priority to -5 on your own process reports "needs administrator rights"; Use administrator rights… prompts for the separate tune-process action and then applies to every thread (`ps -L -o tid,ni -p PID`) | Not run |
+| Set processors on another user's multi-threaded process applies to every thread (`grep Cpus_allowed_list /proc/PID/task/*/status`) | Not run |
 
 Lock now is not offered: revocation of the temporary authorization has not been verified on a real system.
