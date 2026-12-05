@@ -48,10 +48,10 @@ pub struct Shell {
     _observe_appearance: Subscription,
 }
 
-/// Formats a percentage reading, naming the reason when it is missing.
-pub fn percent(r: &Reading<f32>) -> String {
+/// Formats a reading, naming the reason when it is missing.
+pub fn fmt_reading<T: Copy>(r: &Reading<T>, f: impl Fn(T) -> String) -> String {
     match r {
-        Reading::Value(v) => format!("{v:.1}%"),
+        Reading::Value(v) => f(*v),
         Reading::Unavailable => "unavailable".into(),
         Reading::Denied => "denied".into(),
         Reading::Stale => "stale".into(),
@@ -59,11 +59,31 @@ pub fn percent(r: &Reading<f32>) -> String {
     }
 }
 
+pub fn percent(r: &Reading<f32>) -> String {
+    fmt_reading(r, |v| format!("{v:.1}%"))
+}
+
+pub fn bytes(r: &Reading<u64>) -> String {
+    fmt_reading(r, |v| format!("{:.1} GiB", v as f64 / (1u64 << 30) as f64))
+}
+
+pub fn rate(r: &Reading<f64>) -> String {
+    fmt_reading(r, |v| match v {
+        v if v >= 1e9 => format!("{:.2} GB/s", v / 1e9),
+        v if v >= 1e6 => format!("{:.1} MB/s", v / 1e6),
+        v => format!("{:.0} kB/s", v / 1e3),
+    })
+}
+
 impl Shell {
-    pub fn new(fixture: FixtureSpec, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `fixture` replays a deterministic scenario; `None` monitors this machine.
+    pub fn new(fixture: Option<FixtureSpec>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let host = cx.new(|cx| Host::fixture(fixture, Cadence::default(), cx));
+        let host = cx.new(|cx| match fixture {
+            Some(spec) => Host::fixture(spec, Cadence::default(), cx),
+            None => Host::live(Cadence::default(), cx),
+        });
         let processes = cx.new(|cx| ProcessesView::new(host.clone(), window, cx));
         Self {
             header: cx.new(|_| Header::new("load-scope")),
@@ -151,6 +171,35 @@ impl Shell {
                             .child(format!("{} logical processors", r.logical_cpus))
                             .child(busiest)
                             .child(format!("{} processes", r.processes.len())),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .font_family("monospace")
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Memory"))
+                            .child(format!(
+                                "{} used of {}",
+                                bytes(&r.memory.used),
+                                bytes(&r.memory.total)
+                            ))
+                            .child(format!("cached {}", bytes(&r.memory.cached)))
+                            .child(format!(
+                                "swap {} of {}",
+                                bytes(&r.memory.swap_used),
+                                bytes(&r.memory.swap_total)
+                            ))
+                            .child(format!("pressure {}", percent(&r.memory.pressure))),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .font_family("monospace")
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Disk"))
+                            .child(format!("read {}", rate(&r.disk.read)))
+                            .child(format!("write {}", rate(&r.disk.write)))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Network"))
+                            .child(format!("down {}", rate(&r.network.read)))
+                            .child(format!("up {}", rate(&r.network.write))),
                     )
                     .child(
                         div()
@@ -263,7 +312,7 @@ pub(crate) mod tests {
         let mut shell = None;
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |window, cx| {
-                let view = cx.new(|cx| Shell::new(FixtureSpec::DEFAULT, window, cx));
+                let view = cx.new(|cx| Shell::new(Some(FixtureSpec::DEFAULT), window, cx));
                 shell = Some(view.clone());
                 cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
             })
