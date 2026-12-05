@@ -2,6 +2,11 @@ use std::{sync::Arc, time::Duration};
 
 /// A measured value or the explicit reason it is missing. Never substitute zero for a missing value.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "lowercase")
+)]
 pub enum Reading<T> {
     Value(T),
     /// The platform or hardware does not provide it.

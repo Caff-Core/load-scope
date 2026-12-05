@@ -179,7 +179,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "admin-helper"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "async-channel",
  "monitor-core",
@@ -905,6 +905,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "capture"
+version = "0.2.8"
+dependencies = [
+ "monitor-core",
+ "serde",
+ "serde_json",
+ "zstd",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1092,7 +1102,7 @@ dependencies = [
 
 [[package]]
 name = "collectors"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "async-channel",
  "monitor-core",
@@ -4139,7 +4149,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "load-scope"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "collectors",
  "gpui-kit",
@@ -4384,9 +4394,10 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "proptest",
+ "serde",
 ]
 
 [[package]]
@@ -5297,7 +5308,7 @@ dependencies = [
 
 [[package]]
 name = "persistence"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -5641,7 +5652,7 @@ dependencies = [
 
 [[package]]
 name = "process-control"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "collectors",
  "monitor-core",
@@ -9226,6 +9237,34 @@ dependencies = [
  "socket2",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "zstd"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "8.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+dependencies = [
+ "cc",
+ "pkg-config",
 ]
 
 [[package]]
