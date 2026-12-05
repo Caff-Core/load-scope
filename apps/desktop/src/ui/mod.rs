@@ -1,4 +1,6 @@
 pub mod chart;
 pub mod header;
 pub mod processes;
+pub mod settings;
 pub mod shell;
+pub mod theme;

@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "collectors"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-channel",
  "monitor-core",
@@ -4125,12 +4125,15 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "load-scope"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "collectors",
  "gpui-kit",
  "gpui-pre",
  "monitor-core",
+ "persistence",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4365,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.1.5"
+version = "0.1.6"
 
 [[package]]
 name = "moxcms"
@@ -5241,6 +5244,15 @@ dependencies = [
  "memmap2",
  "perf-event-data",
  "perf-event-open-sys2",
+]
+
+[[package]]
+name = "persistence"
+version = "0.1.6"
+dependencies = [
+ "dirs 6.0.0",
+ "serde",
+ "toml 0.8.23",
 ]
 
 [[package]]

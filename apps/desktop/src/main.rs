@@ -8,6 +8,8 @@ fn main() {
     application().with_assets(assets::Assets).run(|cx| {
         init(cx);
         ui::shell::bind_keys(cx);
+        cx.set_global(ui::theme::Appearance::load());
+        ui::theme::apply(ui::theme::is_dark(cx.window_appearance()), cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
