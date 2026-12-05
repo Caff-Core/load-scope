@@ -179,7 +179,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "admin-helper"
-version = "0.2.22"
+version = "0.2.23"
 dependencies = [
  "async-channel",
  "monitor-core",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "capture"
-version = "0.2.22"
+version = "0.2.23"
 dependencies = [
  "collectors",
  "monitor-core",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "collectors"
-version = "0.2.22"
+version = "0.2.23"
 dependencies = [
  "async-channel",
  "monitor-core",
@@ -1115,6 +1115,7 @@ dependencies = [
  "nvml-wrapper",
  "rustix",
  "serde_json",
+ "sysinfo 0.40.5",
  "zbus 6.6.0",
 ]
 
@@ -4196,7 +4197,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "load-scope"
-version = "0.2.22"
+version = "0.2.23"
 dependencies = [
  "capture",
  "collectors",
@@ -4443,7 +4444,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-core"
-version = "0.2.22"
+version = "0.2.23"
 dependencies = [
  "proptest",
  "serde",
@@ -5035,6 +5036,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-io-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-io-surface"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5067,6 +5078,17 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-open-directory"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb82bed227edf5201dfedf072bba4015a33d3d4a98519837295a90f0a23f676d"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -5380,7 +5402,7 @@ dependencies = [
 
 [[package]]
 name = "persistence"
-version = "0.2.22"
+version = "0.2.23"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -5724,7 +5746,7 @@ dependencies = [
 
 [[package]]
 name = "process-control"
-version = "0.2.22"
+version = "0.2.23"
 dependencies = [
  "collectors",
  "monitor-core",
@@ -7100,6 +7122,21 @@ dependencies = [
  "ntapi",
  "rayon",
  "windows 0.57.0",
+]
+
+[[package]]
+name = "sysinfo"
+version = "0.40.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ebe31c61260d7bc4bfc204a2d096c428a4c9ef59ca48bfa693d17fec4f129ad"
+dependencies = [
+ "libc",
+ "memchr",
+ "ntapi",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "objc2-open-directory",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -9189,7 +9226,7 @@ dependencies = [
  "rand 0.8.8",
  "screencapturekit",
  "screencapturekit-sys",
- "sysinfo",
+ "sysinfo 0.31.4",
  "tao-core-video-sys",
  "windows 0.61.3",
  "windows-capture",

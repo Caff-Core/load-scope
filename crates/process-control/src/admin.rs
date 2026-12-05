@@ -61,7 +61,7 @@ pub fn handle(
     execute(target, action, authorize(), wait)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::identity;

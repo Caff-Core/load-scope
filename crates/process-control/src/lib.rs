@@ -1,11 +1,12 @@
 //! Process actions (AC-005, AC-008). Every action names its target by identity (pid + start
 //! time), pins it with a pidfd, revalidates identity and ownership, and only then acts.
+//! Actions are Linux-only for now; elsewhere every action reports itself unsupported.
 
-use collectors::{
-    linux::parse,
-    ports::{Owner, PortScan},
-};
+#[cfg(target_os = "linux")]
+use collectors::linux::parse;
+use collectors::ports::{Owner, PortScan};
 use monitor_core::ProcessId;
+#[cfg(target_os = "linux")]
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fd::OwnedFd,
@@ -43,6 +44,7 @@ impl Cpus {
         (0..Self::MAX).filter(|&c| self.0[c / 64] & (1 << (c % 64)) != 0)
     }
 
+    #[cfg(target_os = "linux")]
     fn to_set(self) -> CpuSet {
         let mut set = CpuSet::new();
         for c in self.iter().filter(|&c| c < CpuSet::MAX_CPU) {
@@ -144,6 +146,7 @@ impl Action {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn signal(self) -> Option<Signal> {
         match self {
             Action::EndTask => Some(Signal::TERM),
@@ -217,6 +220,7 @@ pub enum Scope {
 }
 
 /// (start ticks, real uid) of a live PID.
+#[cfg(target_os = "linux")]
 fn identity(pid: u32) -> Option<(u64, u32)> {
     let dir = format!("/proc/{pid}");
     let stat = parse::pid_stat(&std::fs::read_to_string(format!("{dir}/stat")).ok()?)?;
@@ -226,6 +230,7 @@ fn identity(pid: u32) -> Option<(u64, u32)> {
 
 /// Opens a pidfd for `target` and confirms it is still the same process (and, for
 /// [`Scope::OwnProcesses`], owned by the caller).
+#[cfg(target_os = "linux")]
 fn pin(target: ProcessId, scope: Scope) -> Result<OwnedFd, Outcome> {
     let pid = i32::try_from(target.pid)
         .ok()
@@ -256,6 +261,7 @@ pub fn act(target: ProcessId, action: Action, wait: Duration) -> Outcome {
     act_in(target, action, wait, Scope::OwnProcesses)
 }
 
+#[cfg(target_os = "linux")]
 fn exited_now(fd: &OwnedFd) -> bool {
     poll(
         &mut [PollFd::new(fd, PollFlags::IN)],
@@ -267,6 +273,7 @@ fn exited_now(fd: &OwnedFd) -> bool {
 /// Applies a priority or affinity change to every thread: on Linux both are per thread, so
 /// changing only the main thread would leave the others as they were. Threads that exit
 /// meanwhile are skipped.
+#[cfg(target_os = "linux")]
 fn tune(pid: u32, action: Action) -> Result<(), Errno> {
     let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).map_err(|_| Errno::SRCH)?;
     let mut changed = false;
@@ -294,6 +301,12 @@ fn tune(pid: u32, action: Action) -> Result<(), Errno> {
     if changed { Ok(()) } else { Err(Errno::SRCH) }
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn act_in(_: ProcessId, _: Action, _: Duration, _: Scope) -> Outcome {
+    Outcome::Unsupported("process actions are not available on this platform yet".into())
+}
+
+#[cfg(target_os = "linux")]
 pub fn act_in(target: ProcessId, action: Action, wait: Duration, scope: Scope) -> Outcome {
     let fd = match pin(target, scope) {
         Ok(fd) => fd,
@@ -367,5 +380,5 @@ pub fn port_after(scan: &PortScan, port: u16, target: ProcessId) -> PortAfter {
 
 pub mod admin;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

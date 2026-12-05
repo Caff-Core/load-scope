@@ -2,7 +2,8 @@
 //! root. It performs typed process actions only after polkit authorizes the calling bus client:
 //! signals (end, kill, suspend, resume) under `dev.caffcore.LoadScope.signal-process`, priority
 //! and affinity under `dev.caffcore.LoadScope.tune-process`. polkit owns prompting, temporary
-//! authorization and expiry; the helper keeps no authorization state.
+//! authorization and expiry; the helper keeps no authorization state. Linux only.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use monitor_core::ProcessId;
 use process_control::{
@@ -103,6 +104,13 @@ impl Helper {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("load-scope-helper runs only on Linux (polkit and the system bus)");
+    std::process::exit(1);
+}
+
+#[cfg(target_os = "linux")]
 fn main() -> zbus::Result<()> {
     LAST_CALL.store(now_secs(), Ordering::SeqCst);
     std::thread::spawn(|| {

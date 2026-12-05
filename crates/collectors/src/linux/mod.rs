@@ -1,4 +1,6 @@
 //! Linux host collector reading /proc and /sys directly.
+// shortcut: helpers only the Linux source uses are unused elsewhere; split the module if it grows.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 pub mod hardware;
 pub mod parse;
@@ -149,6 +151,7 @@ pub fn group_of(proc: &Path, pid: u32) -> Reading<Group> {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub struct LinuxSource {
     proc: PathBuf,
     sys: PathBuf,
@@ -165,12 +168,14 @@ pub struct LinuxSource {
     page: u64,
 }
 
+#[cfg(target_os = "linux")]
 impl Default for LinuxSource {
     fn default() -> Self {
         Self::new("/proc", "/sys")
     }
 }
 
+#[cfg(target_os = "linux")]
 impl LinuxSource {
     pub fn new(proc: impl Into<PathBuf>, sys: impl Into<PathBuf>) -> Self {
         let users = fs::read_to_string("/etc/passwd")
@@ -408,9 +413,9 @@ pub struct ProcessDetails {
     pub cwd: Reading<Arc<str>>,
     pub cmdline: Reading<Arc<str>>,
     /// Main thread's nice value; other threads can differ.
-    pub nice: i8,
+    pub nice: Reading<i8>,
     /// Stopped by a signal such as SIGSTOP (state `T`).
-    pub suspended: bool,
+    pub suspended: Reading<bool>,
     /// Processors the main thread may run on (`Cpus_allowed_list`).
     pub cpus: Reading<Arc<str>>,
 }
@@ -435,8 +440,8 @@ pub fn process_details(id: ProcessId) -> Option<ProcessDetails> {
     let alive = |dir: &Path| stat(dir).is_some();
     let s = stat(&dir)?;
     let details = ProcessDetails {
-        nice: s.nice,
-        suspended: s.state == 'T',
+        nice: Reading::Value(s.nice),
+        suspended: Reading::Value(s.state == 'T'),
         cpus: fs::read_to_string(dir.join("status")).map_or_else(
             |e| io_reading(&e),
             |t| {
@@ -458,6 +463,7 @@ pub fn process_details(id: ProcessId) -> Option<ProcessDetails> {
     alive(&dir).then_some(details)
 }
 
+#[cfg(target_os = "linux")]
 impl Source for LinuxSource {
     fn sample(&mut self, seq: u64, at: Duration) -> HostSnapshot {
         HostSnapshot {
@@ -487,7 +493,7 @@ impl Source for LinuxSource {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

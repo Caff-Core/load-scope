@@ -101,8 +101,10 @@ impl Shell {
         let cpu = cx.new(|cx| CpuView::new(host.clone(), false, cx));
         let hardware = cx.new(|_| {
             let live = fixture.is_none();
+            // Drives, sensors, startup apps and services are read on Linux only for now.
             HardwareView::new(
-                live.then(collectors::linux::hardware::HardwareReader::default),
+                (live && cfg!(target_os = "linux"))
+                    .then(collectors::linux::hardware::HardwareReader::default),
                 live,
             )
         });

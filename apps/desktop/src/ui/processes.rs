@@ -132,7 +132,7 @@ pub struct ProcessesView {
     /// Selection is kept by identity, so it follows the process across refreshes and re-sorts.
     pub selected: Option<ProcessId>,
     /// On-demand details for `selected`: `None` inside means the process is gone.
-    details: Option<(ProcessId, Option<collectors::linux::ProcessDetails>)>,
+    details: Option<(ProcessId, Option<collectors::ProcessDetails>)>,
     details_task: Option<Task<()>>,
     /// Hidden views skip refresh work; [`Self::set_visible`] catches up on show.
     visible: bool,
@@ -208,7 +208,7 @@ impl ProcessesView {
         }
         self.details_task = Some(cx.spawn(async move |this, cx| {
             let details = cx
-                .background_spawn(async move { collectors::linux::process_details(id) })
+                .background_spawn(async move { collectors::process_details(id) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.selected == Some(id) {
@@ -267,8 +267,12 @@ impl ProcessesView {
             Some((d_id, Some(d))) if *d_id == id => format!(
                 "PID {}{} · nice {} · processors {} · working directory {} · command {}{group}",
                 id.pid,
-                if d.suspended { " (suspended)" } else { "" },
-                d.nice,
+                if d.suspended == monitor_core::Reading::Value(true) {
+                    " (suspended)"
+                } else {
+                    ""
+                },
+                crate::ui::overview::fmt_reading(&d.nice, |n| n.to_string()),
                 text(&d.cpus),
                 text(&d.cwd),
                 text(&d.cmdline)

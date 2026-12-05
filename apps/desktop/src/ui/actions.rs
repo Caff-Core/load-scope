@@ -265,6 +265,8 @@ impl Render for ActionPanel {
 }
 
 #[cfg(test)]
+// The listener test is Linux-only; its imports go unused elsewhere.
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 mod tests {
     use super::{ActionPanel, State, Target, outcome_text};
     use crate::ui::shell::tests::open_shell;
@@ -319,6 +321,7 @@ mod tests {
     }
 
     /// Cancel never signals; Confirm ends a disposable listener and reports the port clear.
+    #[cfg(target_os = "linux")]
     #[gpui::test]
     fn confirm_ends_listener_and_cancel_does_not(cx: &mut TestAppContext) {
         let Ok(mut child) = std::process::Command::new("python3")

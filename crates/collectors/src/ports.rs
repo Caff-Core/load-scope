@@ -3,17 +3,22 @@
 //! Sockets come from Linux socket diagnostics (netlink sock_diag), which sees every socket in
 //! the current network namespace. Owners come from `/proc/<pid>/fd`, which is only readable
 //! for processes we may inspect, so ownership can be incomplete while the socket list is not.
+// Owner lookup and parsing are used only by the Linux scan.
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 
 use crate::linux::parse;
 use monitor_core::{ProcessId, Reading};
+#[cfg(target_os = "linux")]
 use netlink_packet_core::{
     NLM_F_DUMP, NLM_F_REQUEST, NetlinkHeader, NetlinkMessage, NetlinkPayload,
 };
+#[cfg(target_os = "linux")]
 use netlink_packet_sock_diag::{
     SockDiagMessage,
     constants::{AF_INET, AF_INET6, IPPROTO_TCP, IPPROTO_UDP},
     inet::{ExtensionFlags, InetRequest, SocketId, StateFlags},
 };
+#[cfg(target_os = "linux")]
 use netlink_sys::{Socket as NlSocket, SocketAddr as NlAddr, protocols::NETLINK_SOCK_DIAG};
 use std::{collections::HashMap, fs, io, net::SocketAddr, sync::Arc};
 
@@ -106,6 +111,7 @@ pub fn parse_port_query(text: &str) -> Result<u16, String> {
 }
 
 /// Kernel sockets for one address family: (local address, uid, inode).
+#[cfg(target_os = "linux")]
 fn dump(family: u8, protocol: Protocol) -> io::Result<Vec<(SocketAddr, u32, u64)>> {
     let mut socket = NlSocket::new(NETLINK_SOCK_DIAG)?;
     socket.bind_auto()?;
@@ -169,6 +175,7 @@ fn dump(family: u8, protocol: Protocol) -> io::Result<Vec<(SocketAddr, u32, u64)
 }
 
 /// `socket:[12345]` → 12345.
+#[cfg(target_os = "linux")]
 fn socket_inode(link: &std::path::Path) -> Option<u64> {
     link.to_str()?
         .strip_prefix("socket:[")?
@@ -177,7 +184,17 @@ fn socket_inode(link: &std::path::Path) -> Option<u64> {
         .ok()
 }
 
+/// Port discovery has no adapter on this platform yet (Windows TCP/UDP tables, macOS later).
+#[cfg(not(target_os = "linux"))]
+pub fn scan(_: Protocol) -> io::Result<PortScan> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "port discovery is not available on this platform yet",
+    ))
+}
+
 /// Scans sockets of `protocol` (TCP: listeners; UDP: all bound sockets) and their owners.
+#[cfg(target_os = "linux")]
 pub fn scan(protocol: Protocol) -> io::Result<PortScan> {
     let users = fs::read_to_string("/etc/passwd")
         .map(|t| parse::passwd(&t))
@@ -266,7 +283,7 @@ pub fn scan(protocol: Protocol) -> io::Result<PortScan> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::net::{TcpListener, UdpSocket};

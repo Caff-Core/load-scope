@@ -31,7 +31,8 @@ impl<T: Copy> Reading<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProcessId {
     pub pid: u32,
-    /// Process start time in clock ticks since boot (Linux /proc/<pid>/stat field 22).
+    /// Process start time: clock ticks since boot on Linux (/proc/<pid>/stat field 22),
+    /// seconds since the Unix epoch from the sysinfo baseline elsewhere.
     pub start_ticks: u64,
 }
 

@@ -165,14 +165,8 @@ impl Host {
         Self::new(Fixture::new(spec), "Fixture", cadence, cx)
     }
 
-    #[cfg(target_os = "linux")]
     pub fn live(cadence: Cadence, cx: &mut Context<Self>) -> Self {
-        Self::new(
-            collectors::linux::LinuxSource::default(),
-            "Live",
-            cadence,
-            cx,
-        )
+        Self::new(collectors::HostSource::default(), "Live", cadence, cx)
     }
 
     pub fn new(

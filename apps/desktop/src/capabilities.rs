@@ -1,5 +1,7 @@
 //! Capability record (AC-008, TEST-008): what this platform and session let load-scope observe
 //! and do, probed without prompting. `load-scope capabilities` prints it as Markdown.
+// The /proc, pidfd and systemd probes are Linux-only; elsewhere their helpers go unused.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use collectors::gpu::{GpuReader, Gpus};
 use collectors::linux::{hardware::HardwareReader, system};
@@ -102,7 +104,101 @@ fn found(n: usize) -> Status {
     }
 }
 
+fn gpu() -> Capability {
+    match GpuReader::default().read() {
+        Gpus::Devices(d) => cap(
+            "GPU",
+            "NVIDIA (NVML)",
+            Status::Available,
+            d.iter()
+                .map(|g| g.name.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        Gpus::Absent(why) => cap("GPU", "NVIDIA (NVML)", Status::Unavailable, why.to_string()),
+    }
+}
+
+/// Windows, macOS: the sysinfo baseline (CPU, memory, processes) and NVML. Sources without an
+/// adapter on this platform are recorded as unavailable. Blocking for about a second.
+#[cfg(not(target_os = "linux"))]
+pub fn probe() -> Vec<Capability> {
+    use collectors::{HostSource, Source};
+    let os = std::env::consts::OS;
+    let mut src = HostSource::default();
+    src.sample(0, Duration::ZERO);
+    let later = Duration::from_millis(1100);
+    std::thread::sleep(later);
+    let s = src.sample(1, later);
+    let cpus = s
+        .cpu
+        .per_cpu_percent
+        .iter()
+        .filter(|r| r.value().is_some())
+        .count();
+    let procs = &s.processes;
+    let with = |f: fn(&monitor_core::ProcessRow) -> bool| procs.iter().filter(|p| f(p)).count();
+    let mut out = vec![
+        cap(
+            "CPU",
+            "total and per logical processor (sysinfo)",
+            found(cpus),
+            format!("{cpus} logical processors with a value"),
+        ),
+        cap(
+            "Memory",
+            "usage and swap (sysinfo)",
+            reading_status(&s.memory.total),
+            format!(
+                "total {} bytes",
+                s.memory
+                    .total
+                    .value()
+                    .map_or("unknown".into(), |t| t.to_string())
+            ),
+        ),
+        cap(
+            "Processes",
+            "list, CPU, memory and parent (sysinfo)",
+            summarize(
+                procs.len(),
+                counts(procs, |p| reading_status(&p.cpu_percent)),
+            ),
+            format!(
+                "{} processes; CPU for {}, user for {}, parent for {}",
+                procs.len(),
+                with(|p| p.cpu_percent.value().is_some()),
+                with(|p| matches!(p.user, Reading::Value(_))),
+                with(|p| p.parent.is_some()),
+            ),
+        ),
+    ];
+    for (area, source) in [
+        ("Memory", "pressure"),
+        ("Disk", "host throughput"),
+        ("Network", "host throughput"),
+        ("Processes", "disk I/O"),
+        ("Processes", "project grouping"),
+        ("Ports", "sockets and owners"),
+        ("Actions", "end, kill, suspend, resume, priority, affinity"),
+        ("Recording", "workload capture"),
+        ("Drives", "throughput, temperature, health"),
+        ("Sensors", "temperatures, fans, power"),
+        ("System", "startup apps and services"),
+    ] {
+        out.push(cap(
+            area,
+            source,
+            Status::Unavailable,
+            format!("no {os} adapter yet"),
+        ));
+    }
+    out.push(gpu());
+    out
+}
+
 /// Probes every source. Blocking (files, D-Bus, `systemd-run`, NVML): not for the UI thread.
+#[cfg(target_os = "linux")]
 pub fn probe() -> Vec<Capability> {
     let mut out = Vec::new();
     let cpus = fs::read_to_string("/proc/stat")
@@ -298,18 +394,7 @@ pub fn probe() -> Vec<Capability> {
         ),
     ));
 
-    out.push(match GpuReader::default().read() {
-        Gpus::Devices(d) => cap(
-            "GPU",
-            "NVIDIA (NVML)",
-            Status::Available,
-            d.iter()
-                .map(|g| g.name.to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
-        Gpus::Absent(why) => cap("GPU", "NVIDIA (NVML)", Status::Unavailable, why.to_string()),
-    });
+    out.push(gpu());
 
     let (user, dirs) = system::autostart_dirs();
     let apps = system::startup_apps(user.as_deref(), &dirs, &[]);
@@ -341,15 +426,24 @@ pub fn probe() -> Vec<Capability> {
 
 /// The record as Markdown: session facts, then one row per source.
 pub fn markdown(caps: &[Capability]) -> String {
+    let platform = fs::read_to_string("/proc/sys/kernel/osrelease").map_or_else(
+        |_| format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        |k| format!("Linux {}", k.trim()),
+    );
+    #[cfg(target_os = "linux")]
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "unknown".into());
-    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    let mut md = format!(
-        "# load-scope capability record\n\n- load-scope {}\n- Linux {}\n- Session: {} on {}\n- Normal user (not root): {}\n\n| Area | Source | Status | Observed |\n|---|---|---|---|\n",
-        env!("CARGO_PKG_VERSION"),
-        kernel.trim(),
+    #[cfg(target_os = "linux")]
+    let session = format!(
+        "{} on {}; normal user (not root): {}",
         env("XDG_CURRENT_DESKTOP"),
         env("XDG_SESSION_TYPE"),
-        !rustix::process::getuid().is_root(),
+        !rustix::process::getuid().is_root()
+    );
+    #[cfg(not(target_os = "linux"))]
+    let session = "not recorded on this platform";
+    let mut md = format!(
+        "# load-scope capability record\n\n- load-scope {}\n- Platform: {platform}\n- Session: {session}\n\n| Area | Source | Status | Observed |\n|---|---|---|---|\n",
+        env!("CARGO_PKG_VERSION"),
     );
     for c in caps {
         let _ = writeln!(
@@ -379,6 +473,7 @@ mod tests {
 
     /// TEST-008 smoke: an action on another user's process is denied without touching it, absent
     /// sensors and GPUs are reported rather than zeroed, and settings survive a restart.
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_008_smoke_denied_absent_and_persisted() {
         use monitor_core::ProcessId;
