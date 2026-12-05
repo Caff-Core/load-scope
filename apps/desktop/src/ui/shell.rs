@@ -100,10 +100,10 @@ impl Shell {
         let processes = cx.new(|cx| ProcessesView::new(host.clone(), window, cx));
         let cpu = cx.new(|cx| CpuView::new(host.clone(), false, cx));
         let hardware = cx.new(|_| {
+            let live = fixture.is_none();
             HardwareView::new(
-                fixture
-                    .is_none()
-                    .then(collectors::linux::hardware::HardwareReader::default),
+                live.then(collectors::linux::hardware::HardwareReader::default),
+                live,
             )
         });
         let window_id = window.window_handle().window_id();
