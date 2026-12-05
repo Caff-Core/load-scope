@@ -515,7 +515,7 @@ mod tests {
     #[gpui::test]
     fn tree_mode_nests_rows_and_keeps_selection(cx: &mut TestAppContext) {
         let (mut cx, shell) = open_shell(cx);
-        cx.simulate_keystrokes("ctrl-2");
+        cx.simulate_keystrokes(crate::state::navigation::Route::Processes.shortcut());
         let view = shell.read_with(&cx, |s, _| s.processes.clone());
         let table = view.read_with(&cx, |v, _| v.table.clone());
         settle(&mut cx, |cx| {
@@ -552,7 +552,7 @@ mod tests {
     #[gpui::test]
     fn selection_follows_process_identity_across_resort(cx: &mut TestAppContext) {
         let (mut cx, shell) = open_shell(cx);
-        cx.simulate_keystrokes("ctrl-2");
+        cx.simulate_keystrokes(crate::state::navigation::Route::Processes.shortcut());
         let view = shell.read_with(&cx, |s, _| s.processes.clone());
         let table = view.read_with(&cx, |v, _| v.table.clone());
         settle(&mut cx, |cx| {

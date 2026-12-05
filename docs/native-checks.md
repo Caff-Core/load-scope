@@ -17,6 +17,9 @@ Run `cargo run -p load-scope` (Wayland) and `WAYLAND_DISPLAY= cargo run -p load-
 | Tab reaches Minimize, Maximize, Close with a visible focus ring; Enter/Space activate | Not run | Not run |
 | OS shortcuts (Super+Up/Down, Alt+F4) still work | Not run | Not run |
 | Minimized for 60 s: average CPU at or below 0.5% (`top -p <pid>`); restoring resumes charts with a visible gap | Not run | Not run |
+| CPU route (Ctrl+2) → Pop out opens a second window with its own header and controls; per-processor charts keep moving in both | Not run | Not run |
+| Minimize the main window while the pop-out is visible: pop-out charts keep moving; minimize both: CPU drops as above | Not run | Not run |
+| Open and close the pop-out 20 times: memory returns near its starting value (`ps -o rss -p <pid>`) | Not run | Not run |
 
 Known behavior: controls are only drawn under client-side decorations. When the window manager forces server-side decorations (X11 without compositor, some Wayland compositors), its own title bar provides them.
 

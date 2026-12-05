@@ -1,12 +1,16 @@
 //! Per-host state fed by a sampling worker.
 
 use collectors::{Feed, Source};
-use gpui_kit::{Context, Task};
+use gpui_kit::{Context, Task, WindowId};
 use monitor_core::{
     Cadence, HostSnapshot, IoSample, MemorySample, ProcessRow, Reading, Ticker,
     fixture::{Fixture, FixtureSpec},
 };
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
 
 /// 10 minutes at the default 500 ms cadence.
 pub const HISTORY_SAMPLES: usize = 1200;
@@ -44,6 +48,8 @@ impl Readout {
 pub struct Point {
     pub at: Duration,
     pub cpu: Reading<f32>,
+    /// Per logical processor; shares the snapshot's buffer, no copy.
+    pub per_cpu: Arc<[Reading<f32>]>,
     /// Used memory as % of total.
     pub memory: Reading<f32>,
     pub pressure: Reading<f32>,
@@ -67,6 +73,7 @@ impl Point {
         Self {
             at: s.at,
             cpu: s.cpu.total_percent.clone(),
+            per_cpu: s.cpu.per_cpu_percent.clone(),
             memory,
             pressure: s.memory.pressure.clone(),
             disk: s.disk.clone(),
@@ -148,6 +155,8 @@ pub struct Host {
     pub model: HostModel,
     pub source: &'static str,
     feed: Feed,
+    /// Visibility of each window showing this host.
+    windows: HashMap<WindowId, bool>,
     _drain: Task<()>,
 }
 
@@ -198,12 +207,24 @@ impl Host {
             model: HostModel::new(cadence),
             source: name,
             feed,
+            windows: HashMap::new(),
             _drain: drain,
         }
     }
 
     pub fn feed(&self) -> &Feed {
         &self.feed
+    }
+
+    /// Records a window's visibility (`None` when it closes). Sampling pauses only while every
+    /// window showing this host is hidden (AC-004).
+    pub fn set_window_visible(&mut self, window: WindowId, visible: Option<bool>) {
+        match visible {
+            Some(v) => self.windows.insert(window, v),
+            None => self.windows.remove(&window),
+        };
+        let all_hidden = !self.windows.is_empty() && self.windows.values().all(|v| !v);
+        self.feed.set_paused(all_hidden);
     }
 
     pub fn dropped(&self) -> u64 {
