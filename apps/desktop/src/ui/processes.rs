@@ -2,11 +2,11 @@
 
 use crate::state::{
     host::Host,
-    processes::{ProcColumn, ProcessQuery, arrange, cell_text},
+    processes::{ProcColumn, ProcessQuery, arrange, arrange_tree, cell_text},
 };
 use crate::ui::actions::{ActionPanel, Target};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Selectable as _, Sizable as _,
     button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -21,6 +21,8 @@ pub struct ProcessDelegate {
     rows: Arc<[ProcessRow]>,
     /// Display order: indices into `rows`.
     order: Arc<[u32]>,
+    /// Tree depth per shown row; empty in flat mode.
+    depth: Arc<[u16]>,
     view: WeakEntity<ProcessesView>,
 }
 
@@ -37,6 +39,11 @@ impl ProcessDelegate {
     #[cfg(test)]
     pub fn id_at(&self, row_ix: usize) -> Option<ProcessId> {
         self.row(row_ix).map(|r| r.id)
+    }
+
+    #[cfg(test)]
+    pub fn depths_for_test(&self) -> Arc<[u16]> {
+        self.depth.clone()
     }
 }
 
@@ -94,9 +101,17 @@ impl TableDelegate for ProcessDelegate {
             .row(row_ix)
             .map(|r| cell_text(r, col))
             .unwrap_or_default();
+        let depth = self.depth.get(row_ix).copied().unwrap_or(0);
         div()
             .when(col.numeric(), |d| {
                 d.w_full().text_right().font_family("monospace")
+            })
+            .when(col == ProcColumn::Name && depth > 0, |d| {
+                d.pl(px(14. * depth as f32)).child(
+                    div()
+                        .text_color(gpui_kit::hsla(0., 0., 0.5, 1.))
+                        .child("└ "),
+                )
             })
             .child(text)
     }
@@ -131,6 +146,7 @@ impl ProcessesView {
         let delegate = ProcessDelegate {
             rows: Arc::from([]),
             order: Arc::from([]),
+            depth: Arc::from([]),
             view: cx.weak_entity(),
         };
         let table = cx.new(|cx| TableState::new(delegate, window, cx).col_movable(false));
@@ -295,17 +311,31 @@ impl ProcessesView {
         };
         let query = self.query.clone();
         self.pending = Some(cx.spawn(async move |this, cx| {
-            let order = cx
+            let (order, depth) = cx
                 .background_spawn({
                     let rows = rows.clone();
-                    async move { arrange(&rows, &query) }
+                    async move {
+                        if query.tree {
+                            arrange_tree(&rows, &query)
+                        } else {
+                            (arrange(&rows, &query), Vec::new())
+                        }
+                    }
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| this.apply(rows, order.into(), cx));
+            let _ = this.update(cx, |this, cx| {
+                this.apply(rows, order.into(), depth.into(), cx)
+            });
         }));
     }
 
-    fn apply(&mut self, rows: Arc<[ProcessRow]>, order: Arc<[u32]>, cx: &mut Context<Self>) {
+    fn apply(
+        &mut self,
+        rows: Arc<[ProcessRow]>,
+        order: Arc<[u32]>,
+        depth: Arc<[u16]>,
+        cx: &mut Context<Self>,
+    ) {
         let selected_ix = self
             .selected
             .and_then(|id| order.iter().position(|&i| rows[i as usize].id == id));
@@ -313,6 +343,7 @@ impl ProcessesView {
             let d = table.delegate_mut();
             d.rows = rows;
             d.order = order;
+            d.depth = depth;
             match selected_ix {
                 Some(ix) => table.set_selected_row(ix, cx),
                 None => table.clear_selection(cx),
@@ -330,7 +361,27 @@ impl Render for ProcessesView {
         v_flex()
             .size_full()
             .gap_2()
-            .child(Input::new(&self.filter).cleanable(true))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.filter).cleanable(true)),
+                    )
+                    .child(
+                        Button::new("tree-mode")
+                            .outline()
+                            .label("Tree")
+                            .selected(self.query.tree)
+                            .tooltip("Show children under their parent process")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.query.tree = !this.query.tree;
+                                this.refresh(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
             .child(
                 div()
                     .text_xs()
@@ -388,6 +439,44 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         panic!("condition not reached");
+    }
+
+    /// Tree mode shows nested rows and keeps the selected process selected.
+    #[gpui::test]
+    fn tree_mode_nests_rows_and_keeps_selection(cx: &mut TestAppContext) {
+        let (mut cx, shell) = open_shell(cx);
+        cx.simulate_keystrokes("ctrl-2");
+        let view = shell.read_with(&cx, |s, _| s.processes.clone());
+        let table = view.read_with(&cx, |v, _| v.table.clone());
+        settle(&mut cx, |cx| {
+            table.read_with(cx, |t, _| t.delegate().rows_count_for_test() > 0)
+        });
+        table.update(&mut cx, |t, cx| t.set_selected_row(3, cx));
+        cx.run_until_parked();
+        let picked = view.read_with(&cx, |v, _| v.selected).expect("selected");
+
+        view.update(&mut cx, |v, cx| {
+            v.query.tree = true;
+            v.refresh(cx);
+        });
+        settle(&mut cx, |cx| {
+            table.read_with(cx, |t, _| {
+                let d = t.delegate();
+                d.depths_for_test().iter().any(|&x| x > 0)
+                    && t.selected_row().and_then(|ix| d.id_at(ix)) == Some(picked)
+            })
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+
+        view.update(&mut cx, |v, cx| {
+            v.query.tree = false;
+            v.refresh(cx);
+        });
+        settle(&mut cx, |cx| {
+            table.read_with(cx, |t, _| t.delegate().depths_for_test().is_empty())
+        });
     }
 
     #[gpui::test]

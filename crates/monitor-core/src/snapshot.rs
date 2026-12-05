@@ -48,6 +48,9 @@ pub struct ProcessRow {
     pub disk_io: Reading<f64>,
     /// What the process belongs to; unknown membership is a missing reading, never a guess.
     pub group: Reading<Group>,
+    /// Parent PID as the kernel reports it; `None` for none (PID 0). A PID can be reused, so
+    /// consumers link to a parent only if it started no later than this process.
+    pub parent: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

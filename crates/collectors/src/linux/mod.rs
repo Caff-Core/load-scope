@@ -390,6 +390,7 @@ impl LinuxSource {
                 disk_io,
                 // Not resolved while the table is hidden: unknown, not a guess.
                 group: group.unwrap_or(Reading::Unavailable),
+                parent: (stat.ppid != 0).then_some(stat.ppid),
             });
         }
         self.prev_proc = seen;
@@ -506,6 +507,7 @@ mod tests {
             row.cpu_percent.value().is_some(),
             "own CPU measured on second refresh"
         );
+        assert_eq!(row.parent, Some(std::os::unix::process::parent_id()));
         assert!(matches!(second.disk.read, Reading::Value(v) if v >= 0.0));
     }
 
