@@ -21,6 +21,7 @@ Run `cargo run -p load-scope` (Wayland) and `WAYLAND_DISPLAY= cargo run -p load-
 | Minimize the main window while the pop-out is visible: pop-out charts keep moving; minimize both: CPU drops as above | Not run | Not run |
 | Open and close the pop-out 20 times: memory returns near its starting value (`ps -o rss -p <pid>`) | Not run | Not run |
 | Hardware → GPU on a machine with an NVIDIA driver: utilization, memory, temperature and power match `nvidia-smi` within its sampling period; without the driver the tab names the reason | Not run | Not run |
+| Windows and macOS desktop session: app opens with a custom title bar; Overview CPU and memory and the Processes table match Task Manager / Activity Monitor; Ports, actions and Hardware (except GPU) say they are not available on this platform | Not run | Not run |
 | Hardware → Startup Apps matches GNOME Settings / Tweaks startup list; Services matches `systemctl list-units --type=service` and `systemctl --user list-units --type=service` | Not run | Not run |
 | Hardware (Ctrl+5): Drives lists real drives with read/write rates after 2 s and temperature where the drive reports it; Sensors shows `sensors` (lm_sensors) values within rounding | Not run | Not run |
 
